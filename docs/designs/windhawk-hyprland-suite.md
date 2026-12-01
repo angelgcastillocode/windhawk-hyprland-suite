@@ -8,118 +8,122 @@
 
 ## Overview
 
-`windhawk-hyprland-suite` es una suite de dos mods independientes en C++20 compilados con Clang mediante Windhawk e inyectados en `explorer.exe` sobre Windows 11 (x86-64). Su objetivo es replicar en Windows 11 dos capacidades centrales del gestor de ventanas Hyprland sin demonios externos ni hooks globales de teclado (`WH_KEYBOARD_LL`):
+`windhawk-hyprland-suite` es una suite de tres mods independientes en C++20 compilados con Clang mediante Windhawk e inyectados en `explorer.exe` sobre Windows 11 (`x86-64`). Su propósito es llevar a Windows 11 tres funciones centrales del entorno Hyprland sin procesos residentes externos ni hooks globales de teclado (`WH_KEYBOARD_LL`):
 
-1.  **Módulo A (`mods/virtual-desktop-hotkeys.wh.cpp`)**: Intercepta en caliente `Win + [1-9]` y `Win + Shift + [1-9]` dentro de `explorer.exe` para cambiar directamente al escritorio virtual `N` o enviar la ventana activa al escritorio `N`.
-2.  **Módulo B (`mods/hypr-tiling-wm.wh.cpp`)**: Organiza automáticamente las ventanas elegibles de cada monitor en el escritorio virtual activo bajo un diseño *Master-Stack* con márgenes (*gaps*) internos y externos configurables, compensación de bordes DWM y atajos propios no invasivos.
+1.  **Módulo A (`mods/virtual-desktop-hotkeys.wh.cpp` — Completado `v1.0.0` ✅)**: Intercepta en caliente `Win + [1-9]` y `Win + Shift + [1-9]` dentro de `explorer.exe` mediante un hook en `DispatchMessageW` y un motor COM sensible a `(Build, UBR)` probado en Windows 11 26H2 (`26300.9974`), con PR abierto en `ramensoftware/windhawk-mods`.
+2.  **Módulo B (`mods/hypr-tiling-wm.wh.cpp` — Pendiente de implementación)**: Organiza las ventanas elegibles de cada monitor en el escritorio virtual activo bajo un diseño *Master-Stack* en un hilo STA dedicado con ventana `HWND_MESSAGE`, aislando opcionalmente `Alt + Tab` por escritorio virtual e incorporando controles de ventana por teclado (`Win + Shift + Q`, modo *Monocle*, minimizar, navegación de foco, flotante, ajuste de proporción) e interacción asistida con ratón (*Drag-to-Swap* y *Drag-to-Resize*).
+3.  **Módulo C (`mods/hypr-app-launcher.wh.cpp` — Pendiente de implementación)**: Ejecuta un lanzador de aplicaciones con comportamiento *Smart Toggle* (cerrada → abrir; en segundo plano o minimizada → restaurar y enfocar; enfocada → minimizar sin cerrar) preconfigurado para herramientas de uso diario (`Antigravity.exe`, `Gemini`) y slots personalizables.
 
-Ambos mods son 100% independientes y autocontenidos en archivos `.wh.cpp` separados para aislar fallos y permitir al usuario activar uno o ambos según su flujo de trabajo.
+Los tres mods viven en archivos `.wh.cpp` autocontenidos y separados para aislar fallos y permitir al usuario instalar o activar únicamente los módulos que requiera.
 
 ## The Problem
 
-En Windows 11, el flujo de trabajo orientado a teclado presenta dos limitaciones estructurales frente a un compositor *tiling* como Hyprland:
+En Windows 11, un flujo de trabajo centrado en teclado presenta tres limitaciones estructurales frente a un compositor *tiling* como Hyprland:
 
-1.  **Navegación secuencial entre escritorios virtuales**: Windows 11 asigna `Win + [1-9]` y `Win + Shift + [1-9]` al lanzamiento o enfoque de aplicaciones ancladas en la barra de tareas, obligando a recorrer escritorios secuencialmente con `Win + Ctrl + Left/Right` o a mover ventanas manualmente desde la Vista de Tareas (`Win + Tab`).
-2.  **Ausencia de auto-acomodo dinámico (*tiling*) nativo**: Las ventanas se crean superpuestas y Snap Layouts requiere intervención manual por cada ventana, sin soporte para redistribución automática *Master-Stack* al abrir/cerrar aplicaciones ni márgenes (*gaps*) uniformes.
+1.  **Navegación secuencial entre escritorios virtuales y mezcla en `Alt + Tab`**: Windows 11 reserva `Win + [1-9]` y `Win + Shift + [1-9]` para abrir aplicaciones ancladas en la barra de tareas, obligando a recorrer escritorios secuencialmente con `Win + Ctrl + Left/Right` o usar `Win + Tab`. Además, si el filtro de `Alt + Tab` del sistema está en modo global, cambiar de ventana expone aplicaciones de otros escritorios virtuales y provoca saltos involuntarios de contexto.
+2.  **Ausencia de auto-acomodo dinámico (*tiling*) y controles directos de ventana**: Las ventanas nuevas aparecen superpuestas y Snap Layouts exige intervención manual por cada ventana. Faltan atajos directos y consistentes para cerrar la ventana activa (`Win + Shift + Q`), alternar vista maximizada dentro de márgenes (*Monocle*), mover el foco en orden lógico sin tocar el ratón, e intercambiar o redimensionar la división *Master-Stack* arrastrando con el ratón sin deshacer el layout.
+3.  **Falta de lanzadores dedicados con alternancia de estado (*Smart Toggle*)**: Invocar aplicaciones frecuentes mediante accesos directos estándar abre instancias duplicadas o exige buscar la ventana entre varias abiertas, mientras que cerrarla destruye el contexto de trabajo en lugar de ocultarla temporalmente.
 
-Ejecutar la solución dentro de `explorer.exe` mediante Windhawk evita procesos residentes externos y hooks globales de teclado que penalizan la latencia de entrada o entran en conflicto con sistemas anti-cheat. Sin embargo, operar dentro del proceso del Shell exige aislamiento estricto de hilos, manejo defensivo de interfaces COM no documentadas y desmontaje determinista en `Wh_ModUninit` para evitar caídas o bloqueos de `explorer.exe`.
+Operar dentro de `explorer.exe` mediante Windhawk evita demonios externos y evita `WH_KEYBOARD_LL` (que añade cambios de contexto en cada pulsación del sistema y genera fricción con sistemas anti-cheat). A cambio, exige aislamiento de hilos, respaldo y restauración de ajustes del sistema, manejo defensivo de interfaces COM internas y descarga determinista en `Wh_ModUninit` para no bloquear ni derribar el proceso del Shell.
 
 ## Goals
 
-*   **Independencia absoluta entre mods**: Ningún archivo `.wh.cpp` compartirá memoria, cabeceras locales externas ni estado en tiempo de ejecución con el otro.
-*   **Intercepción en caliente de `Win + [1-9]` y `Win + Shift + [1-9]`**: Bloquear la acción nativa de la barra de tareas y ejecutar el cambio o movimiento de ventana al escritorio virtual `1..9` sin requerir reinicio de `explorer.exe` al activar o recargar el mod.
-*   **Resiliencia ante cambios de `IVirtualDesktopManagerInternal` por `(Build, UBR)`**: Resolver dinámicamente el IID y el layout de la vtable según la compilación y revisión exacta de Windows 11, degradando a `no-op` con registro en `Wh_Log` si una actualización futura no está mapeada.
-*   **Motor *Master-Stack* multi-monitor aislado en hilo propio**: Ejecutar la escucha de eventos de ventana, el temporizador de *debounce* (~40 ms), el cálculo geométrico por monitor y los atajos internos en un hilo STA dedicado con ventana `HWND_MESSAGE`, sin bloquear el hilo UI de `explorer.exe`.
-*   **Compensación geométrica exacta y filtrado estricto**: Excluir ventanas *cloaked* (`DWMWA_CLOAKED`), ventanas de otros escritorios virtuales (`IVirtualDesktopManager::IsWindowOnCurrentVirtualDesktop`), modales, procesos en lista negra y ventanas elevadas (UIPI), compensando los bordes invisibles de redimensionamiento con `DWMWA_EXTENDED_FRAME_BOUNDS`.
-*   **Descarga limpia en `Wh_ModUninit`**: Liberar hooks, timers, hotkeys, ventanas de mensajes y punteros COM de forma determinista para soportar múltiples ciclos de edición y recompilación en Windhawk sin fugas ni punteros colgantes.
+*   **Independencia estricta entre los 3 mods**: Ningún archivo `.wh.cpp` compartirá memoria, cabeceras locales externas ni estado en tiempo de ejecución con los demás.
+*   **Módulo A estable en producción (`v1.0.0`)**: Mantener la intercepción en caliente de `Win + [1-9]` y `Win + Shift + [1-9]` y el sondeo dinámico de `IVirtualDesktopManagerInternal` por `(Build, UBR)` con degradación `no-op` registrada en `Wh_Log` ante compilaciones futuras incompatibles.
+*   **Aislamiento de `Alt + Tab` por escritorio virtual en el Módulo B**: Configurar `VirtualDesktopAltTabFilter = 1` en `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced` cuando `isolateAltTabPerDesktop` esté activo, notificando al Shell con `SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, (LPARAM)L"TraySettings")` y restaurando el valor previo al desactivar la opción o descargar el mod.
+*   **Gestión completa de ventanas por teclado y ratón en el Módulo B**: Ejecutar en el hilo STA dedicado el layout *Master-Stack* multi-monitor con compensación `DWMWA_EXTENDED_FRAME_BOUNDS`, soportando cierre protegido (`Win + Shift + Q` con registro en dos pasos `RegisterHotKey` + fallback en `DispatchMessageW`), modo *Monocle* (`Win + Alt + M`), minimización con reacomodo (`Win + Alt + N`), rotación de foco (`Win + Alt + J/K`), intercambio con Master (`Win + Alt + Enter`), modo flotante (`Win + Alt + F`), ajuste de `masterRatio` (`Win + Alt + H/L`), pausa global (`Win + Alt + T`), *Drag-to-Swap* y *Drag-to-Resize*.
+*   **Lanzamiento *Smart Toggle* no destructivo en el Módulo C**: Proveer 4 slots configurables en `hypr-app-launcher.wh.cpp` que localicen ventanas existentes por nombre de proceso y/o subcadena de título para abrirlas, restaurarlas/enfocarlas o minimizarlas según su estado actual, combinando `RegisterHotKey` sobre `HWND_MESSAGE` con intercepción de respaldo en `DispatchMessageW` para atajos con `MOD_WIN` retenidos por `explorer.exe`.
+*   **Descarga determinista en `Wh_ModUninit`**: Liberar hooks de funciones, `SetWinEventHook`, timers, hotkeys, ventanas `HWND_MESSAGE`, hilos secundarios y referencias COM sin fugas ni punteros colgantes tras múltiples ciclos de recompilación en Windhawk.
 
 ## Non-Goals
 
-*   **Sin soporte para Windows 10 ni arquitecturas de 32 bits / ARM64 en la versión inicial**: El diseño se enfoca exclusivamente en Windows 11 x86-64 (builds 22000, 22621, 22631, 26100+).
-*   **Sin árboles BSP arbitrarios ni reemplazo de animaciones DWM**: El Módulo B implementa únicamente el layout *Master-Stack* por monitor.
-*   **Sin manipulación de ventanas ejecutadas como Administrador (High Integrity)**: Debido a User Interface Privilege Isolation (UIPI), `explorer.exe` (Medium Integrity) no puede reposicionar ventanas elevadas; estas se detectan e ignoran sin elevar privilegios.
-*   **Sin hooks globales `WH_KEYBOARD_LL`**: Prohibido el uso de ganchos de teclado de bajo nivel en ambos módulos.
+*   **Sin soporte para Windows 10 ni arquitecturas de 32 bits / ARM64 en esta versión**: La suite apunta únicamente a Windows 11 `x86-64` (builds `22000`, `22621`, `22631`, `26100+`, `26300+`).
+*   **Sin árboles BSP arbitrarios ni reemplazo de animaciones DWM**: El Módulo B implementa únicamente los modos *Master-Stack* y *Monocle* por monitor.
+*   **Conservación explícita de barras de título nativas (`WS_CAPTION`)**: El Módulo B **no** remueve `WS_CAPTION` en las ventanas acopladas. Las aplicaciones modernas en Windows 11 emplean *Client-Side Decorations* (CSD) integradas en el marco extendido de DWM —incluyendo navegadores basados en Chromium (Chrome, Edge), Windows Terminal, aplicaciones Electron/VS Code como Antigravity y el Explorador de Archivos (`CabinetWClass`)—; eliminar `WS_CAPTION` rompe el renderizado de sus pestañas superiores, inutiliza los controles internos de ventana, altera `WM_NCCALCSIZE` y elimina el redondeo nativo de esquinas de Windows 11.
+*   **Sin manipulación de ventanas ejecutadas como Administrador (*High Integrity*)**: Por User Interface Privilege Isolation (UIPI), `explorer.exe` (*Medium Integrity*) no puede reposicionar, cerrar con `WM_CLOSE` ni restaurar ventanas elevadas; los módulos detectan esta condición y omiten dichas ventanas sin elevar privilegios.
+*   **Sin hooks globales `WH_KEYBOARD_LL`**: Ninguno de los tres módulos instalará ganchos de teclado de bajo nivel.
 
 ## Decisiones Arquitectónicas Aprobadas (Cierre de Open Questions)
 
-Las tres incógnitas arquitectónicas del borrador inicial quedan cerradas con las siguientes decisiones aprobadas por el Tech Lead:
-
-1.  **Q1 (Cerrada) — Intercepción en caliente mediante hook a `DispatchMessageW`**:
-    *   En `mods/virtual-desktop-hotkeys.wh.cpp`, se instalará un hook con `Wh_SetFunctionHook` sobre `user32.dll!DispatchMessageW` dentro de `explorer.exe`.
-    *   **Ruta rápida (*fast-path*)**: La primera instrucción del hook verificará `if (!lpMsg || lpMsg->message != WM_HOTKEY) return OriginalDispatchMessageW(lpMsg);` para garantizar sobrecarga nula en el bucle de mensajes del Shell.
-    *   **Filtro exacto de modificadores y tecla**: Cuando `lpMsg->message == WM_HOTKEY`, se inspeccionará `UINT mods = LOWORD(lpMsg->lParam) & ~MOD_NOREPEAT;` y `UINT vk = HIWORD(lpMsg->lParam);`. Solo se interceptará si `(mods == MOD_WIN || mods == (MOD_WIN | MOD_SHIFT))` (rechazando explícitamente cualquier combinación con `MOD_CONTROL` o `MOD_ALT`) y `vk >= '1' && vk <= '9'`. Al coincidir, se ejecuta la acción de escritorio virtual y se retorna `0` sin llamar a `OriginalDispatchMessageW`, consumiendo el evento antes de que llegue a la barra de tareas y funcionando de inmediato en *hot-reload*.
-    *   **Contingencia de diagnóstico (Hito 1.1)**: El primer hito incluirá un modo de diagnóstico (`debugLogging`) que registrará en `Wh_Log` todo `WM_HOTKEY` que pase por `DispatchMessageW` (incluyendo `hwnd`, `wParam`, `LOWORD(lParam)`, `HIWORD(lParam)`). Si en un build específico `explorer.exe` despachara el hotkey como mensaje de hilo (`lpMsg->hwnd == NULL`, procesado tras `GetMessageW`/`PeekMessageW`) o vía `Taskbar.dll`, el log del Hito 1.1 lo revelará antes de acoplar la capa COM.
-2.  **Q2 (Cerrada) — Tabla de resolución `(Build, UBR)` y disciplina COM STA/RAII**:
-    *   Al inicializar el mod, se leerán `CurrentBuildNumber` y `UBR` desde `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` (combinado con `RtlGetVersion` para el número de build).
-    *   Se consultará una tabla estática `(Build, MinUBR)` que selecciona el `IID` de `IVirtualDesktopManagerInternal`, el `IID` de `IVirtualDesktop` y la variante de vtable correspondiente (variante con parámetro `HMONITOR` para builds `< 22621.2215` vs variante sin `HMONITOR` para `22621.2215+`, `22631` y `26100+`).
-    *   Antes de invocar cualquier método, se validará la interfaz mediante `IServiceProvider::QueryService(CLSID_ImmersiveShell, iid, ...)` y `QueryInterface`. Si la combinación `(Build, UBR)` no está soportada o `QueryService` devuelve error, el mod registrará el diagnóstico en `Wh_Log` y operará en modo `no-op` seguro sin abortar `explorer.exe`.
-    *   Todas las llamadas COM se realizarán dentro de un apartamento **STA** (`COINIT_APARTMENTTHREADED`), utilizando `Microsoft::WRL::ComPtr` (`<wrl/client.h>`) con alcance local por operación (o re-obtención bajo demanda desde `CLSID_ImmersiveShell`), evitando retener punteros globales crudos que queden inválidos si el Shell recicla sus objetos internos.
-3.  **Q3 (Cerrada) — Hilo STA dedicado con `HWND_MESSAGE` y atajos `Win + Alt + ...` en el Módulo B**:
-    *   `mods/hypr-tiling-wm.wh.cpp` creará un único hilo de trabajo propio al iniciar (`Wh_ModInit`), inicializado con `CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)`.
-    *   Este hilo creará una ventana *message-only* (`CreateWindowExW(..., HWND_MESSAGE, ...)`) y ejecutará su propio bucle `GetMessageW` / `TranslateMessage` / `DispatchMessageW`.
-    *   Tanto `SetWinEventHook` (únicamente con `WINEVENT_OUTOFCONTEXT`, **sin** `WINEVENT_SKIPOWNPROCESS`) como `RegisterHotKey` se registrarán en este mismo hilo asociado a la `HWND_MESSAGE`. Se omite deliberadamente `WINEVENT_SKIPOWNPROCESS` porque el mod corre inyectado dentro de `explorer.exe`: activarlo bloquearía todos los eventos de las ventanas del Explorador de Archivos (`CabinetWClass`) e impediría su auto-acomodo; el descarte de ventanas del Shell (`Shell_TrayWnd`, `Progman`, `WorkerW`, etc.) queda a cargo exclusivo de la Etapa 3 del filtro, permitiendo el paso de `CabinetWClass`. De este modo, todos los eventos de ventana, timers de *debounce* (`WM_TIMER`) y atajos de teclado (`WM_HOTKEY`) se serializan en un solo hilo sin bloquear jamás el hilo UI de `explorer.exe` ni requerir bloqueos complejos sobre el estado del layout.
-    *   **Atajos base por defecto**:
-        *   `Win + Alt + Enter`: Intercambiar la ventana enfocada con la ventana Master del monitor actual.
-        *   `Win + Alt + F`: Alternar estado flotante (*floating*) de la ventana enfocada.
-        *   `Win + Alt + H` / `Win + Alt + L`: Reducir / incrementar el porcentaje del área Master (`masterRatio`) en pasos configurables (por defecto 5%).
-        *   `Win + Alt + T`: Pausar / reanudar globalmente el auto-acomodo en caliente.
+1.  **D1 (Implementada en `v1.0.0`) — Módulo A: Intercepción `DispatchMessageW` y sondeo COM `(Build, UBR)` sin dependencias externas**:
+    *   En [virtual-desktop-hotkeys.wh.cpp](../../mods/virtual-desktop-hotkeys.wh.cpp), `Wh_SetFunctionHook` intercepta `user32.dll!DispatchMessageW` con un *fast-path* atómico (`std::atomic<bool>` con `memory_order_relaxed`) que descarta en dos comparaciones cualquier mensaje distinto de `WM_HOTKEY` o ajeno a `MOD_WIN` / `MOD_WIN | MOD_SHIFT` sobre `'1'..'9'`.
+    *   En `Wh_ModInit`, el mod lee `CurrentBuildNumber` y `UBR` del Registro, selecciona la familia de vtable (`WithMonitor` para `< 22621.2215`, `NoMonitor` para `22621.2215+`, `22631`, `26100+` y `26300+`), y ejecuta un sondeo activo (`GetCount` + `GetDesktops` + `GetAt(0, iidDesktop, ...)`) usando clases RAII propias (`ComPtr<T>` y `ScopedComInit`, prescindiendo de `<wrl/client.h>` y `-luuid`). Probado en Windows 11 26H2 (`26300.9974`).
+2.  **D2 (Aprobada) — Módulo B: Hilo STA dedicado, registro en dos pasos para cierre, controles completos e interacción con ratón**:
+    *   `mods/hypr-tiling-wm.wh.cpp` ejecuta un hilo trabajador STA dedicado con ventana `HWND_MESSAGE`, `SetWinEventHook(WINEVENT_OUTOFCONTEXT)` (omitiendo `WINEVENT_SKIPOWNPROCESS` para recibir eventos de `CabinetWClass` mientras la Etapa 3 descarta clases propias del Shell) y `RegisterHotKey` para los atajos `Win + Alt + [Enter/M/N/J/K/F/H/L/T]`.
+    *   Para el atajo de cierre (`Win + Shift + Q` por defecto), el Módulo B aplica un **registro en dos pasos**: primero intenta `RegisterHotKey` sobre `g_msgHwnd` en el hilo STA; si devuelve `ERROR_HOTKEY_ALREADY_REGISTERED` (por ejemplo, si el usuario reconfigura el atajo a una combinación reservada por `explorer.exe` como `Win + Q`), registra ese par `(modifiers, vk)` en un filtro ligero sobre `DispatchMessageW` que consume el `WM_HOTKEY` del Shell y publica `PostMessageW(g_msgHwnd, WM_APP_CLOSE_ACTIVE, 0, 0)` al hilo STA, protegiendo siempre `Shell_TrayWnd`, `Shell_SecondaryTrayWnd`, `Progman` y `WorkerW`.
+    *   En `EVENT_SYSTEM_MOVESIZESTART` se captura el rectángulo inicial de la ventana acoplada y en `EVENT_SYSTEM_MOVESIZEEND` se discrimina entre desplazamiento (*Drag-to-Swap* por punto central sobre otra ventana acoplada del mismo monitor) y redimensionamiento de borde (*Drag-to-Resize* del borde derecho de Master o borde izquierdo del Stack para recalcular `masterRatio`).
+3.  **D3 (Aprobada) — Módulo C: Lanzador `hypr-app-launcher.wh.cpp` con registro híbrido y *Smart Toggle***:
+    *   `mods/hypr-app-launcher.wh.cpp` utiliza una `HWND_MESSAGE` dedicada en su propio hilo para registrar atajos libres (`Win + Alt + A`, `Win + Alt + G`, etc.) mediante `RegisterHotKey`, combinada con un hook en `DispatchMessageW` que solo intercepta aquellos slots cuyo `RegisterHotKey` haya fallado con `ERROR_HOTKEY_ALREADY_REGISTERED` por pertenecer a `explorer.exe` (como `Win + Q`).
+    *   El algoritmo *Smart Toggle* inspecciona ventanas visibles de nivel superior por nombre de ejecutable y/o subcadena de título: si no existe coincidencia, lanza el comando con `ShellExecuteW`; si existe y no tiene el foco, restaura si está minimizada (`SW_RESTORE`) y llama a `SetForegroundWindow`; si ya tiene el foco y `minimizeOnRefocus == true`, minimiza con `ShowWindowAsync(targetHwnd, SW_MINIMIZE)` sin cerrar el proceso.
 
 ## Critical User Journeys (CUJs)
 
-### CUJ 1: Cambio directo de escritorio virtual con `Win + [1-9]`
+### CUJ 1: Cambio directo de escritorio virtual con `Win + [1-9]` (Módulo A)
 
-*   **Given**: `virtual-desktop-hotkeys` está activo en `explorer.exe`, existen 2 escritorios virtuales y `autoCreateDesktops = true`.
+*   **Given**: `virtual-desktop-hotkeys` (`v1.0.0`) está activo en `explorer.exe`, existen 2 escritorios virtuales y `autoCreateDesktops = true`.
 *   **When**: El usuario presiona `Win + 4`.
-*   **Then**: El hook en `DispatchMessageW` intercepta `WM_HOTKEY`, bloquea la apertura de la cuarta aplicación de la barra de tareas, crea los escritorios 3 y 4 mediante `IVirtualDesktopManagerInternal::CreateDesktop`, y cambia inmediatamente al escritorio 4 con `SwitchDesktop`.
+*   **Then**: El hook en `DispatchMessageW` intercepta `WM_HOTKEY`, suprime la apertura de la cuarta aplicación de la barra de tareas, crea los escritorios 3 y 4 mediante `CreateVirtualDesktop`, y cambia al escritorio 4 con `SwitchDesktop`.
 
-### CUJ 2: Envío de ventana activa a otro escritorio con `Win + Shift + [1-9]`
+### CUJ 2: Envío de ventana activa a otro escritorio con `Win + Shift + [1-9]` (Módulo A)
 
 *   **Given**: El usuario tiene enfocada una ventana estándar en el escritorio 1 y `switchFollowsWindow = true`.
 *   **When**: El usuario presiona `Win + Shift + 2`.
-*   **Then**: El mod obtiene el `HWND` activo (`GetForegroundWindow`), verifica que no sea la barra de tareas ni el escritorio (`Progman`/`WorkerW`/`Shell_TrayWnd`), obtiene su `IApplicationView` mediante `IApplicationViewCollection::GetViewForHwnd`, lo mueve al escritorio 2 con `IVirtualDesktopManagerInternal::MoveViewToDesktop`, y cambia la vista activa al escritorio 2.
+*   **Then**: El mod valida que `GetForegroundWindow()` no sea una ventana protegida del Shell, obtiene su `IApplicationView` con `GetViewForHwnd`, la mueve al escritorio 2 con `MoveViewToDesktop`, y cambia la vista activa al escritorio 2.
 
-### CUJ 3: Auto-acomodo *Master-Stack* multi-monitor con *debounce*
+### CUJ 3: Auto-acomodo *Master-Stack* multi-monitor y `Alt + Tab` aislado (Módulo B)
 
-*   **Given**: `hypr-tiling-wm` está activo con `innerGap = 8`, `outerGap = 12`, `masterRatio = 55` en un sistema con 2 monitores.
-*   **When**: Se abren 3 ventanas elegibles en el Monitor 1 y 2 ventanas elegibles en el Monitor 2 dentro del escritorio virtual actual.
-*   **Then**: Tras el *debounce* de 40 ms en la `HWND_MESSAGE`, el Monitor 1 acomoda la ventana Master al 55% izquierdo y apila las 2 secundarias al 45% derecho; el Monitor 2 acomoda su propia Master al 55% izquierdo y su ventana secundaria al 45% derecho, respetando `rcWork`, `outerGap`, `innerGap` y compensando `DWMWA_EXTENDED_FRAME_BOUNDS`.
+*   **Given**: `hypr-tiling-wm` está activo con `isolateAltTabPerDesktop = true`, `innerGap = 8`, `outerGap = 12` y `masterRatio = 55` en un equipo con 2 monitores y ventanas abiertas en los escritorios virtuales 1 y 2.
+*   **When**: Se abren 3 ventanas elegibles en el Monitor 1 dentro del escritorio 2 y el usuario presiona `Alt + Tab`.
+*   **Then**: El Monitor 1 acomoda la ventana Master al 55% izquierdo y apila las 2 secundarias al 45% derecho compensando `DWMWA_EXTENDED_FRAME_BOUNDS`, mientras que el selector `Alt + Tab` nativo muestra únicamente las ventanas abiertas en el escritorio 2.
 
-### CUJ 4: Pausa durante arrastre manual y exclusión de ventanas no elegibles
+### CUJ 4: Controles de ventana por teclado: Foco, *Monocle*, Minimizar y Cerrar (Módulo B)
 
-*   **Given**: El layout *Master-Stack* está activo con 3 ventanas acomodadas.
-*   **When**: El usuario arrastra una ventana con el ratón (`EVENT_SYSTEM_MOVESIZESTART`) o abre un diálogo modal / aplicación en lista negra / ventana elevada como Administrador.
-*   **Then**: El motor pausa el retiling hasta recibir `EVENT_SYSTEM_MOVESIZEEND` e ignora los diálogos modales, procesos excluidos y ventanas elevadas sin alterar su geometría.
+*   **Given**: Existen 3 ventanas acopladas en el monitor actual y la primera ventana del Stack tiene el foco.
+*   **When**: El usuario presiona `Win + Alt + J` (siguiente ventana), luego `Win + Alt + M` (alternar *Monocle*), luego `Win + Alt + M` nuevamente, y finalmente `Win + Shift + Q`.
+*   **Then**: El foco pasa a la siguiente ventana acoplada del monitor sin usar el ratón; al activar *Monocle*, esa ventana ocupa el 100% del área útil del monitor respetando `outerGap`; al desactivar *Monocle*, vuelve al layout *Master-Stack*; al presionar `Win + Shift + Q`, la ventana enfocada recibe `WM_CLOSE` y las dos restantes se redistribuyen ocupando el espacio liberado.
 
-### CUJ 5: Recarga o desactivación en caliente en Windhawk (`Wh_ModUninit`)
+### CUJ 5: Interacción asistida con ratón (*Drag-to-Swap* y *Drag-to-Resize*) (Módulo B)
 
-*   **Given**: Ambos mods están corriendo dentro de `explorer.exe`.
-*   **When**: El usuario modifica un ajuste, recompila o desactiva cualquiera de los mods en Windhawk.
-*   **Then**: `Wh_ModUninit` detiene timers, desregistra hotkeys y `SetWinEventHook`, cierra el hilo dedicado con `WM_QUIT` + `WaitForSingleObject`, libera interfaces COM y descarga la DLL sin reiniciar ni congelar `explorer.exe`.
+*   **Given**: Un monitor tiene 1 ventana Master y 2 ventanas en el Stack con `masterRatio = 55`.
+*   **When**: El usuario arrastra la barra de título de la segunda ventana del Stack y la suelta sobre la ventana Master; posteriormente arrastra el borde derecho de la nueva ventana Master hasta cubrir el 65% del ancho útil.
+*   **Then**: En el primer `EVENT_SYSTEM_MOVESIZEEND`, ambas ventanas intercambian sus posiciones en `orderedWindows` y se reajustan al layout; en el segundo `EVENT_SYSTEM_MOVESIZEEND`, el `masterRatio` de ese monitor se actualiza a `65` (acotado a `10..90`) y las ventanas del Stack se redimensionan al 35% restante.
+
+### CUJ 6: Lanzamiento rápido con *Smart Toggle* de Antigravity y Gemini (Módulo C)
+
+*   **Given**: `hypr-app-launcher` está activo con `minimizeOnRefocus = true`, Slot 1 (`Win + Alt + A` → `Antigravity.exe`) y Slot 2 (`Win + Alt + G` → `https://gemini.google.com`, `matchTitle = "Gemini"`), y `Antigravity.exe` está cerrado.
+*   **When**: El usuario presiona `Win + Alt + A` tres veces: primero con la app cerrada, segundo cuando la ventana de Antigravity ya está abierta y enfocada, y tercero estando recién minimizada.
+*   **Then**: La primera pulsación ejecuta `Antigravity.exe` vía `ShellExecuteW`; la segunda detecta que ya es `GetForegroundWindow()` y la minimiza con `ShowWindowAsync(hwnd, SW_MINIMIZE)` conservando su sesión; la tercera detecta `IsIconic(hwnd)`, la restaura con `SW_RESTORE` y le devuelve el foco con `SetForegroundWindow`.
+
+### CUJ 7: Recarga o desactivación en caliente en Windhawk (`Wh_ModUninit`)
+
+*   **Given**: Los tres mods están cargados simultáneamente dentro de `explorer.exe`.
+*   **When**: El usuario edita ajustes, recompila o desactiva cualquiera de los tres mods en Windhawk.
+*   **Then**: `Wh_ModUninit` restaura ajustes del sistema modificados (como `VirtualDesktopAltTabFilter` en el Módulo B), cancela timers, desregistra `SetWinEventHook` y `RegisterHotKey`, cierra los hilos secundarios con `WaitForSingleObject`, retira hooks de `DispatchMessageW` y descarga la DLL sin congelar ni reiniciar `explorer.exe`.
 
 --------------------------------------------------------------------------------
 
 ## Technical Plan (Architecture)
 
-### 1. Arquitectura del Módulo A: `mods/virtual-desktop-hotkeys.wh.cpp`
+### 1. Arquitectura del Módulo A: `mods/virtual-desktop-hotkeys.wh.cpp` (Completado `v1.0.0`)
 
 #### 1.1 Modelo de Hilos y Flujo de Intercepción Win32
 
-`explorer.exe` registra al inicio de sesión los atajos de barra de tareas (`Win + 1..9`, `Win + Shift + 1..9`, etc.) sobre su ventana de bandeja (`Shell_TrayWnd`) en el hilo UI principal (que ya está inicializado como apartamento COM **STA**). Cuando el usuario presiona cualquiera de esas combinaciones, el kernel de Windows coloca un mensaje `WM_HOTKEY` en la cola de ese hilo y el bucle de mensajes de `explorer.exe` invoca `DispatchMessageW(&msg)`.
+`explorer.exe` registra al inicio de sesión los atajos de barra de tareas (`Win + 1..9`, `Win + Shift + 1..9`, etc.) sobre su ventana `Shell_TrayWnd` en el hilo UI principal (apartamento COM **STA**). Al presionar cualquiera de esas combinaciones, el kernel deposita `WM_HOTKEY` en esa cola y el bucle del Shell invoca `DispatchMessageW(&msg)`.
 
 ```mermaid
 sequenceDiagram
     participant User as Usuario (Teclado)
     participant Kernel as Win32k (WM_HOTKEY)
     participant Hook as Hook DispatchMessageW (Mod A)
-    participant COM as Broker COM (CLSID_ImmersiveShell)
+    participant COM as VirtualDesktopSession (CLSID_ImmersiveShell)
     participant Tray as Shell_TrayWnd (Barra de tareas)
 
     User->>Kernel: Presiona Win + [1-9] o Win + Shift + [1-9]
     Kernel->>Hook: DispatchMessageW(lpMsg) en hilo STA de explorer.exe
     alt lpMsg->message != WM_HOTKEY o modificadores distintos de Win / Win+Shift
-        Hook->>Tray: OriginalDispatchMessageW(lpMsg)
+        Hook->>Tray: DispatchMessageW_Original(lpMsg)
     else WM_HOTKEY con MOD_WIN (+ opcional MOD_SHIFT) y VK '1'..'9'
-        Hook->>COM: Reconciliar escritorio destino N (1-indexed -> 0-indexed)
+        Hook->>COM: Asegurar escritorio destino N (1-indexed -> 0-indexed)
         alt MOD_SHIFT presente (Mover ventana activa)
             Hook->>COM: GetForegroundWindow() -> GetViewForHwnd() -> MoveViewToDesktop()
             opt switchFollowsWindow == true
@@ -132,157 +136,208 @@ sequenceDiagram
     end
 ```
 
-*   **Detalle del filtro en `DispatchMessageW_Hook(const MSG* lpMsg)`**:
-    1.  Si `!g_settings.enabled.load(std::memory_order_relaxed) || !lpMsg || lpMsg->message != WM_HOTKEY`, invocar directamente `OriginalDispatchMessageW(lpMsg)`.
-    2.  Extraer `UINT modifiers = LOWORD(lpMsg->lParam) & ~MOD_NOREPEAT;` y `UINT vk = HIWORD(lpMsg->lParam);`.
-    3.  Verificar `vk >= '1' && vk <= '9'` y `(modifiers == MOD_WIN || modifiers == (MOD_WIN | MOD_SHIFT))`. Cualquier presencia de `MOD_CONTROL` o `MOD_ALT` se descarta y se pasa a `OriginalDispatchMessageW(lpMsg)`.
-    4.  Calcular `uint32_t targetIndex = vk - '1';` (índice base 0, de `0` a `8`) y `bool moveWindow = (modifiers & MOD_SHIFT) != 0;`.
-    5.  Invocar el despachador COM en el mismo hilo STA. Si la operación COM se procesa (o se ignora intencionalmente porque `targetIndex >= currentCount` y `autoCreateDesktops == false`), retornar `0` para suprimir la acción nativa de la barra de tareas. Solo si el motor COM está deshabilitado por incompatibilidad de build (`g_comProfile.tier == Tier::Unsupported`) se delega a `OriginalDispatchMessageW(lpMsg)`.
+*   **Filtro en `DispatchMessageW_Hook(const MSG* lpMsg)`**:
+    1.  Si `!lpMsg || lpMsg->message != WM_HOTKEY`, delega inmediatamente a `DispatchMessageW_Original(lpMsg)`.
+    2.  Si `g_activeProfile.layout == VtableLayout::Unsupported`, delega a `DispatchMessageW_Original(lpMsg)`.
+    3.  Extrae `UINT modifiers = LOWORD(lpMsg->lParam) & ~MOD_NOREPEAT;` y `UINT vk = HIWORD(lpMsg->lParam);`.
+    4.  Solo intercepta cuando `vk >= '1' && vk <= '9'` y `(modifiers == MOD_WIN || modifiers == (MOD_WIN | MOD_SHIFT))`, dejando intactos `MOD_CONTROL` y `MOD_ALT`.
+    5.  Ejecuta la sesión COM en el mismo hilo STA y retorna `0` para suprimir el lanzamiento de aplicaciones ancladas en la barra de tareas.
 
-#### 1.2 Resolución Dinámica `(Build, UBR)` e Interacción COM/RAII
+#### 1.2 Resolución Dinámica `(Build, UBR)` e Interacción COM/RAII (`v1.0.0`)
 
-Para mover ventanas de cualquier proceso y cambiar de escritorio virtual, la API pública `IVirtualDesktopManager::MoveWindowToDesktop` **no es suficiente** porque devuelve `E_ACCESSDENIED` cuando el `HWND` pertenece a otro proceso distinto del llamador. Es obligatorio usar el servicio interno `CLSID_ImmersiveShell` (`{C2F03A33-21F5-47FA-B4BB-156362A2F239}`):
+La API pública `IVirtualDesktopManager::MoveWindowToDesktop` devuelve `E_ACCESSDENIED` para ventanas de otros procesos; por ello [virtual-desktop-hotkeys.wh.cpp](../../mods/virtual-desktop-hotkeys.wh.cpp) consume `CLSID_ImmersiveShell` (`{C2F03A33-21F5-47FA-B4BB-156362A2F239}`), `IApplicationViewCollection` (`{1841C6D7-4F9D-42C0-AF41-8747538F10E5}`) y `CLSID_VirtualDesktopManagerInternal` (`{C5E0CDCA-7B6E-41B2-9FC4-D93975CC467B}`).
 
-1.  Obtener `IServiceProvider` mediante `CoCreateInstance(CLSID_ImmersiveShell, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&spServiceProvider))`.
-2.  Obtener `IApplicationViewCollection` mediante `spServiceProvider->QueryService(IID_IApplicationViewCollection, IID_IApplicationViewCollection, &spViewCollection)`.
-3.  Obtener `IVirtualDesktopManagerInternal` mediante `spServiceProvider->QueryService(CLSID_VirtualDesktopManagerInternal, selectedProfile.iidManagerInternal, &spDesktopManagerInternal)`, donde `CLSID_VirtualDesktopManagerInternal` es `{C5E0CDCA-7B6E-41B2-9FC4-D93975CC467B}`.
-
-**Tabla de Perfiles de Vtable por `(Build, UBR)` en Windows 11**:
-
-| Perfil | Rango `(Build, UBR)` | `IID_IVirtualDesktopManagerInternal` | `IID_IVirtualDesktop` | Firma de `GetCount` / `GetDesktops` / `CreateDesktop` / `SwitchDesktop` |
+| Perfil | Rango `(Build, UBR)` | `IID_IVirtualDesktopManagerInternal` sondeados | `IID_IVirtualDesktop` sondeados | Layout de Vtable |
 | :--- | :--- | :--- | :--- | :--- |
-| **V1 (Win11 21H2 / 22H2 inicial)** | Build `22000.*` o Build `22621` con `UBR < 2215` | `{B2F925B9-5A0F-4D2E-9F4D-2B1507593C10}` | `{536D3495-B208-4CC9-AE26-DE8111275BF8}` | Reciben `HMONITOR` como primer argumento (`nullptr` para todos los monitores). |
-| **V2 (Win11 22H2 UBR 2215+ / 23H2)** | Build `22621` con `UBR >= 2215` o Build `22631.*` | `{53F5CA0B-158F-4124-900C-057158060B27}` | `{3F07F4BE-B107-441A-AF0F-39D82529072C}` | **Sin** parámetro `HMONITOR` (`GetCount(UINT*)`, `SwitchDesktop(IVirtualDesktop*)`, etc.). |
-| **V3 (Win11 24H2)** | Build `>= 26100` | `{53F5CA0B-158F-4124-900C-057158060B27}` (con fallback de sondeo a `{A3175F2D-239C-4BD2-8AA0-EEBA8B0B138E}`) | `{3F07F4BE-B107-441A-AF0F-39D82529072C}` | **Sin** parámetro `HMONITOR`; `SwitchDesktop` y `MoveViewToDesktop` en slots validados por `QueryInterface`. |
+| **V1 (21H2 / 22H2 inicial)** | `22000.*` o `22621` con `UBR < 2215` | `{B2F925B9-5A0F-4D2E-9F4D-2B1507593C10}` | `{536D3495-...}`, `{3F07F4BE-...}` | `WithMonitor` (recibe `HMONITOR` como primer parámetro). |
+| **V2 (22H2 UBR 2215+ / 23H2)** | `22621` con `UBR >= 2215` o `22631.*` | `{53F5CA0B-...}`, `{A3175F2D-...}`, `{F31574D6-...}` | `{3F07F4BE-...}`, `{536D3495-...}` | `NoMonitor` (sin parámetro `HMONITOR`). |
+| **V3 (24H2 / 25H2 / 26H2)** | `>= 26100` (validado en `26300.9974`) | `{53F5CA0B-...}`, `{A3175F2D-...}`, `{F31574D6-...}` | `{3F07F4BE-...}`, `{536D3495-...}` | `NoMonitor` (sin parámetro `HMONITOR`). |
 
-*   **Sondeo y Degradación Segura**:
-    *   En `Wh_ModInit`, se lee `CurrentBuildNumber` y `UBR` del Registro (`RegGetValueW` sobre `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`).
-    *   Se selecciona el perfil candidato de la tabla y se ejecuta una prueba de humo no destructiva (`QueryService` + `GetCount(&count)` verificando `SUCCEEDED(hr)` y `count >= 1 && count <= 256`).
-    *   Si el build supera los rangos conocidos o `QueryService` falla con `E_NOINTERFACE`, se marca `g_comProfile.tier = Tier::Unsupported` y se registra en `Wh_Log` el par `(Build, UBR)` exacto sin realizar llamadas sobre punteros no verificados.
-*   **Manejo de Memoria, Concurrencia y RAII**:
-    *   Todos los flags de configuración en tiempo de ejecución (`autoCreateDesktops`, `switchFollowsWindow`, `debugLogging` y cualquier flag de habilitación como `enabled`) deben declararse como `std::atomic<bool>`, leerse con `std::memory_order_relaxed` en el *fast-path* de `DispatchMessageW` y actualizarse mediante `.store(..., std::memory_order_relaxed)` desde `Wh_ModSettingsChanged()`, eliminando *data races* entre el hilo de configuración de Windhawk y el hilo UI de `explorer.exe`.
-    *   Se emplea `Microsoft::WRL::ComPtr<T>` para todas las referencias (`IServiceProvider`, `IObjectArray`, `IVirtualDesktop`, `IApplicationViewCollection`, `IApplicationView`).
-    *   No se cachean punteros `IVirtualDesktop*` ni `IVirtualDesktopManagerInternal*` en variables globales entre pulsaciones: cada pulsación de hotkey instancia el servicio a través de `ComPtr` en el stack del hilo STA y lo libera automáticamente al salir del ámbito, garantizando inmunidad si `explorer.exe` reinicia componentes internos de `twinui.pcshell.dll`.
+*   **Encapsulamiento RAII sin cabeceras externas**: `ComPtr<T>` y `ScopedComInit` están definidos dentro del propio archivo para no depender de `<wrl/client.h>` ni `-luuid` en el entorno Clang de Windhawk. Ningún puntero COM persiste entre pulsaciones.
 
 ---
 
 ### 2. Arquitectura del Módulo B: `mods/hypr-tiling-wm.wh.cpp`
 
-#### 2.1 Modelo de Hilos, Ventana `HWND_MESSAGE` y Serialización de Estado
+#### 2.1 Modelo de Hilos, `HWND_MESSAGE`, `Alt + Tab` Aislado y Registro de Atajos en Dos Pasos
 
-Para evitar cualquier bloqueo en el hilo UI de `explorer.exe` y eliminar condiciones de carrera en las estructuras del layout, todo el motor de tiling vive dentro de un único hilo dedicado (`g_workerThread`):
+Todo el estado de ventanas y monitores vive en un hilo STA dedicado (`g_workerThread`), complementado únicamente por un filtro atómico de respaldo en `DispatchMessageW` en caso de que el atajo de cierre colisione con un atajo propio de `explorer.exe`:
 
 ```mermaid
 flowchart TD
-    Init["Wh_ModInit()"] -->|CreateThread| Thread["Hilo STA Dedicado (CoInitializeEx STA)"]
+    Init["Wh_ModInit()"] --> AltTab["Respaldar y aplicar VirtualDesktopAltTabFilter = 1 + SendNotifyMessageW(WM_SETTINGCHANGE)"]
+    Init --> HookDisp["Instalar DispatchMessageW_Hook (activo solo si RegisterHotKey de cierre devuelve ALREADY_REGISTERED)"]
+    Init -->|CreateThread| Thread["Hilo STA Dedicado (CoInitializeEx STA)"]
     Thread --> MsgWnd["Crear HWND_MESSAGE + Instanciar IVirtualDesktopManager"]
-    MsgWnd --> Hooks["Registrar SetWinEventHook (OUTOFCONTEXT) + RegisterHotKey (Win+Alt+...)"]
+    MsgWnd --> Hooks["SetWinEventHook (OUTOFCONTEXT) + RegisterHotKey (Win+Shift+Q y Win+Alt+Enter/M/N/J/K/F/H/L/T)"]
     Hooks --> Loop["Bucle GetMessageW / DispatchMessageW"]
 
-    WinEvents["Eventos WinEvent (CREATE/DESTROY/SHOW/HIDE/CLOAK/MINIMIZE/FOREGROUND/MOVESIZE)"] -->|Callback en Hilo STA| FilterEvt["Pre-filtro rápido (OBJID_WINDOW, !isApplyingLayout)"]
-    FilterEvt -->|MOVESIZESTART| PauseDrag["isUserMoveSizing = true; KillTimer"]
-    FilterEvt -->|MOVESIZEEND| ResumeDrag["isUserMoveSizing = false; SetTimer(40ms)"]
-    FilterEvt -->|Evento de ciclo de vida| Debounce["SetTimer(hwndMsg, TIMER_RETILE, 40ms)"]
+    WinEvents["WinEvents (CREATE/DESTROY/SHOW/HIDE/CLOAK/MINIMIZE/FOREGROUND/MOVESIZE)"] -->|Callback en Hilo STA| FilterEvt["Pre-filtro (OBJID_WINDOW, !isApplyingLayout)"]
+    FilterEvt -->|MOVESIZESTART| StartDrag["Guardar DragSession (startFrame, startMon); isUserMoveSizing = true; KillTimer"]
+    FilterEvt -->|MOVESIZEEND| EndDrag["isUserMoveSizing = false; Evaluar Drag-to-Resize o Drag-to-Swap; SetTimer(debounceMs)"]
+    FilterEvt -->|Ciclo de vida| Debounce["SetTimer(hwndMsg, TIMER_RETILE, debounceMs)"]
 
-    Loop -->|WM_TIMER (TIMER_RETILE)| Retile["Recalcular Layout Master-Stack por Monitor"]
-    Loop -->|WM_HOTKEY (Win+Alt+Enter/F/H/L/T)| Cmd["Ejecutar Comando (Swap Master / Toggle Float / Ratio / Pause)"]
+    HookDisp -->|WM_HOTKEY reservado por Shell| PostClose["PostMessageW(hwndMsg, WM_APP_CLOSE_ACTIVE, 0, 0)"]
+    PostClose --> Loop
+    Loop -->|WM_TIMER (TIMER_RETILE)| Retile["Recalcular Layout Master-Stack o Monocle por Monitor"]
+    Loop -->|WM_HOTKEY / WM_APP_CLOSE_ACTIVE| Cmd["Ejecutar Comando de Ventana (Close / Monocle / Minimize / Focus J-K / Swap / Float / Ratio / Pause)"]
     Cmd --> Retile
-    Loop -->|WM_APP_RELOAD_SETTINGS| Reload["Actualizar gaps/ratio/blacklist + RegisterHotKey + Retile"]
-    Loop -->|WM_QUIT (desde Wh_ModUninit)| Cleanup["KillTimer + UnhookWinEvent + UnregisterHotKey + DestroyWindow + CoUninitialize"]
+    Loop -->|WM_APP_RELOAD_SETTINGS| Reload["Sincronizar Alt+Tab + Re-registrar Hotkeys + Retile"]
+    Loop -->|WM_APP_SHUTDOWN (Wh_ModUninit)| Cleanup["KillTimer + UnhookWinEvent + UnregisterHotKey + DestroyWindow + CoUninitialize"]
 ```
 
-*   **Por qué cero mutexes sobre el estado del layout**:
-    *   `SetWinEventHook` configurado únicamente con `WINEVENT_OUTOFCONTEXT` (sin `WINEVENT_SKIPOWNPROCESS`, para capturar los eventos de ventanas `CabinetWClass` del propio proceso `explorer.exe` mientras la Etapa 3 filtra las ventanas del Shell) entrega sus callbacks a través de la cola de mensajes del hilo que llamó a `SetWinEventHook` (nuestro hilo STA dedicado).
-    *   `RegisterHotKey(g_msgHwnd, ...)` y `SetTimer(g_msgHwnd, ...)` entregan `WM_HOTKEY` y `WM_TIMER` a la misma `g_msgHwnd` en el mismo hilo STA.
-    *   Cuando `Wh_ModSettingsChanged()` es invocado por Windhawk desde un hilo externo, publica un mensaje `PostMessageW(g_msgHwnd, WM_APP_RELOAD_SETTINGS, 0, 0)` (leyendo los ajustes protegidos o en el propio hilo receptor). Así, la estructura de estado por monitor (`std::unordered_map<HMONITOR, MonitorState>`) y el conjunto de ventanas flotantes manuales (`std::unordered_set<HWND>`) solo son leídos y mutados por el hilo STA dedicado.
+*   **Aislamiento nativo de `Alt + Tab` por escritorio virtual**:
+    1.  Al iniciar (`Wh_ModInit`), se lee `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\VirtualDesktopAltTabFilter` (`REG_DWORD`) y se guarda en `g_prevAltTabState { bool existed; DWORD value; bool modifiedByMod; }`.
+    2.  Si `isolateAltTabPerDesktop == true` y el valor actual no es `1`, se escribe `DWORD val = 1` con `RegSetKeyValueW`, se marca `modifiedByMod = true` y se emite `SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, reinterpret_cast<LPARAM>(L"TraySettings"))`. Se utiliza `SendNotifyMessageW` (asíncrono) en lugar de `SendMessageW` para impedir que otra ventana colgada en el escritorio bloquee a `explorer.exe`.
+    3.  Si el usuario cambia `isolateAltTabPerDesktop` a `false` en `Wh_ModSettingsChanged` o descarga el mod en `Wh_ModUninit`, y `modifiedByMod == true`, se restaura `g_prevAltTabState.value` (o se elimina el valor con `RegDeleteKeyValueW` si no existía) y se vuelve a notificar `L"TraySettings"`.
+
+*   **Tabla de Atajos de Gestión de Ventanas (Módulo B)**:
+
+| Atajo por defecto | Mecanismo de Registro | Acción en el Hilo STA Dedicado |
+| :--- | :--- | :--- |
+| `Win + Shift + Q` | **Dos pasos**: `RegisterHotKey(g_msgHwnd, ...)` primero; si falla con `ERROR_HOTKEY_ALREADY_REGISTERED`, activa intercepción atómica en `DispatchMessageW_Hook` → `WM_APP_CLOSE_ACTIVE`. | Obtiene `fgHwnd = GetForegroundWindow()`, descarta clases protegidas del Shell (`Shell_TrayWnd`, `Shell_SecondaryTrayWnd`, `Progman`, `WorkerW`, `CoreWindow` de `explorer.exe`) y ventanas elevadas (UIPI), y envía `PostMessageW(fgHwnd, WM_CLOSE, 0, 0)`. |
+| `Win + Alt + M` | `RegisterHotKey` en `g_msgHwnd` | Alterna modo *Monocle* en el `MonitorState` de la ventana enfocada: si `monocleHwnd == fgHwnd`, limpia `monocleHwnd` y restaura *Master-Stack*; en caso contrario, asigna `monocleHwnd = fgHwnd` y expande la ventana al 100% del área útil respetando `outerGap`. |
+| `Win + Alt + N` | `RegisterHotKey` en `g_msgHwnd` | Valida que `fgHwnd` no sea ventana del Shell y ejecuta `ShowWindowAsync(fgHwnd, SW_MINIMIZE)`; el evento `EVENT_SYSTEM_MINIMIZESTART` purga la ventana del layout activo y redistribuye las restantes. |
+| `Win + Alt + Enter` | `RegisterHotKey` en `g_msgHwnd` | Intercambia `fgHwnd` con `orderedWindows[0]` (Master) del monitor actual. Si `fgHwnd` ya es `[0]` y `orderedWindows.size() >= 2`, la intercambia con `orderedWindows[1]`. |
+| `Win + Alt + J` | `RegisterHotKey` en `g_msgHwnd` | Mueve el foco a la siguiente ventana acoplada del monitor actual (`(idx + 1) % N`) con `SetForegroundWindow`. Si el monitor está en *Monocle*, transfiere `monocleHwnd` a la nueva ventana enfocada. |
+| `Win + Alt + K` | `RegisterHotKey` en `g_msgHwnd` | Mueve el foco a la ventana acoplada anterior del monitor actual (`(idx + N - 1) % N`) con `SetForegroundWindow`. Si el monitor está en *Monocle*, transfiere `monocleHwnd` a la nueva ventana enfocada. |
+| `Win + Alt + F` | `RegisterHotKey` en `g_msgHwnd` | Inserta o retira `fgHwnd` de `g_manualFloatingHwnds` y recalcula el layout del monitor. |
+| `Win + Alt + H` / `L` | `RegisterHotKey` en `g_msgHwnd` | Resta o suma `ratioStep` al `masterRatio` del monitor actual (acotado a `10..90`) y recalcula el layout. |
+| `Win + Alt + T` | `RegisterHotKey` en `g_msgHwnd` | Alterna globalmente `g_tilingEnabled` en caliente. |
 
 #### 2.2 Pipeline de Filtrado Estricto de Elegibilidad (9 Etapas)
 
-Cada vez que expira el temporizador de *debounce* (`TIMER_RETILE`, ~40 ms), el hilo dedicado ejecuta `EnumWindows` para recolectar las ventanas candidatas y reconciliarlas con el orden histórico de cada monitor. Una ventana `HWND` solo es elegible para *tiling* si supera **las 9 validaciones** en orden de menor a mayor costo:
+Al expirar `TIMER_RETILE` (`debounceMs`, 40 ms por defecto), `EnumWindows` evalúa cada `HWND` de menor a mayor costo:
 
-1.  **Existencia, visibilidad y estado no minimizado**: `IsWindow(hwnd) && IsWindowVisible(hwnd) && !IsIconic(hwnd)`.
-2.  **Ventana raíz de nivel superior**: `GetAncestor(hwnd, GA_ROOT) == hwnd` y `GetWindow(hwnd, GW_OWNER) == nullptr` (descarta diálogos hijos y modales con ventana propietaria).
-3.  **Exclusión de clases del Shell y sistema**: Descartar `Progman`, `WorkerW`, `Shell_TrayWnd`, `Shell_SecondaryTrayWnd`, `Windows.UI.Core.CoreWindow` sueltas, `XamlExplorerHostIslandWindow` y menús (`#32768`). Esta etapa asume de forma exclusiva el filtrado de elementos propios de `explorer.exe` para permitir el paso de las ventanas del Explorador de Archivos (`CabinetWClass`), dado que `SetWinEventHook` no utiliza `WINEVENT_SKIPOWNPROCESS`.
-4.  **Estilos de ventana (`GWL_STYLE` y `GWL_EXSTYLE`)**:
-    *   Debe poseer `WS_CAPTION` y `WS_THICKFRAME` (redimensionable).
-    *   No debe poseer `WS_POPUP` sin borde redimensionable, ni `WS_CHILD`, ni `WS_DISABLED`.
-    *   En `GWL_EXSTYLE`, no debe poseer `WS_EX_TOOLWINDOW`, `WS_EX_NOACTIVATE` ni `WS_EX_LAYERED` con transparencia de overlay.
-5.  **No oculta por DWM (*Cloaked*)**:
-    *   `DWORD cloaked = 0; DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));` -> Debe cumplirse `cloaked == 0` (descarta apps UWP suspendidas en segundo plano y ventanas pertenecientes a otros escritorios virtuales ocultas por DWM).
-6.  **Pertenencia al Escritorio Virtual Activo**:
-    *   `BOOL onCurrent = FALSE; spVirtualDesktopManager->IsWindowOnCurrentVirtualDesktop(hwnd, &onCurrent);` -> Debe cumplirse `SUCCEEDED(hr) && onCurrent == TRUE`.
-7.  **Exclusión de modo pantalla completa o maximizado manual (configurable)**:
-    *   Si la ventana cubre exactamente la totalidad de `rcMonitor` (juego o video en pantalla completa), se excluye del cálculo para no romper el modo fullscreen. Si está maximizada (`IsZoomed(hwnd)`), se restaura (`ShowWindowAsync(hwnd, SW_RESTORE)`) solo si el usuario no la marcó como flotante.
-8.  **Conjunto flotante manual y lista negra de ejecutables (incluyendo apps UWP)**:
-    *   Si `hwnd` está en `g_manualFloatingHwnds`, se excluye.
-    *   Se obtiene el PID con `GetWindowThreadProcessId(hwnd, &pid)`, se abre el proceso con `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)` y se extrae el nombre base del ejecutable con `QueryFullProcessImageNameW`.
-    *   **Resolución del PID hijo para apps UWP (`ApplicationFrameHost.exe:<ChildApp.exe>`)**: Cuando el proceso dueño del `HWND` principal sea `ApplicationFrameHost.exe`, se enumeran sus ventanas hijas con `EnumChildWindows` buscando una ventana de clase `Windows.UI.Core.CoreWindow` cuyo PID sea distinto al del proceso host (`ApplicationFrameHost.exe`). Con ese PID hijo se obtiene el ejecutable real mediante `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, childPid)` + `QueryFullProcessImageNameW`, evaluando tanto el nombre compuesto `ApplicationFrameHost.exe:<ChildApp.exe>` (ej. `ApplicationFrameHost.exe:CalculatorApp.exe`) como el nombre base del ejecutable hijo (case-insensitive) contra `excludedProcesses`.
-9.  **Filtro UIPI (Ventanas Elevadas / Administrador)**:
-    *   Al correr `explorer.exe` con nivel de integridad *Medium*, llamar a `OpenProcess` o `OpenProcessToken` sobre una ventana perteneciente a un proceso elevado (*High/System IL*) suele fallar directamente con `ERROR_ACCESS_DENIED` antes de poder consultar `TokenIntegrityLevel`.
-    *   **Regla defensiva obligatoria**: Todo fallo `ERROR_ACCESS_DENIED` devuelto por `OpenProcess` u `OpenProcessToken` debe interpretarse de inmediato como proceso elevado o protegido por UIPI y descartar la ventana de forma silenciosa y segura (sin registrarlo como error inesperado). Cuando `OpenProcessToken` tiene éxito, se consulta `GetTokenInformation(TokenIntegrityLevel)` y se excluye igualmente cualquier proceso con nivel `>= SECURITY_MANDATORY_HIGH_RID` para evitar fallos de UIPI al aplicar el layout.
+1.  **Visibilidad y estado no minimizado**: `IsWindow(hwnd) && IsWindowVisible(hwnd) && !IsIconic(hwnd)`.
+2.  **Ventana raíz sin propietario**: `GetAncestor(hwnd, GA_ROOT) == hwnd && GetWindow(hwnd, GW_OWNER) == nullptr` (excluye modales y diálogos hijos).
+3.  **Exclusión de clases del Shell**: Descarta `Progman`, `WorkerW`, `Shell_TrayWnd`, `Shell_SecondaryTrayWnd`, `Windows.UI.Core.CoreWindow` sueltas, `XamlExplorerHostIslandWindow` y menús `#32768`, permitiendo `CabinetWClass` (Explorador de Archivos).
+4.  **Estilos de ventana (`GWL_STYLE` / `GWL_EXSTYLE`)**: Exige `WS_CAPTION` y `WS_THICKFRAME`; descarta `WS_CHILD`, `WS_DISABLED`, `WS_POPUP` sin marco redimensionable, `WS_EX_TOOLWINDOW` y `WS_EX_NOACTIVATE`.
+5.  **No oculta por DWM (*Cloaked*)**: `DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))` con `cloaked == 0`.
+6.  **Escritorio virtual actual**: `IVirtualDesktopManager::IsWindowOnCurrentVirtualDesktop(hwnd, &onCurrent)` con `onCurrent == TRUE`.
+7.  **Exclusión de pantalla completa real**: Si la ventana cubre exactamente `mi.rcMonitor` sin bordes de título visibles (videojuego o reproductor fullscreen), se omite. Si está maximizada (`IsZoomed(hwnd)`) y no es flotante, se restaura con `ShowWindowAsync(hwnd, SW_RESTORE)` antes de acomodarla.
+8.  **Flotantes manuales y lista negra de ejecutables (incluyendo UWP)**: Excluye `g_manualFloatingHwnds` y compara el ejecutable del proceso contra `excludedProcesses` (resolviendo el PID hijo `Windows.UI.Core.CoreWindow` cuando el host es `ApplicationFrameHost.exe`).
+9.  **Filtro UIPI (Administrador / High Integrity)**: Cualquier `ERROR_ACCESS_DENIED` en `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` u `OpenProcessToken`, o `TokenIntegrityLevel >= SECURITY_MANDATORY_HIGH_RID`, descarta la ventana de forma silenciosa.
 
-#### 2.3 Cálculo Geométrico *Master-Stack* Multi-Monitor y Compensación DWM
+#### 2.3 Cálculo Geométrico *Master-Stack*, Modo *Monocle* y Compensación DWM
 
-Para cada monitor detectado (`HMONITOR` vía `MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)`):
+Para cada `MonitorState` (`orderedWindows`, `masterRatio`, `HWND monocleHwnd`):
 
-1.  **Reconciliación de orden por monitor**:
-    *   Cada `MonitorState` mantiene un `std::vector<HWND> orderedWindows` y un `int masterRatio` (inicializado desde `g_settings.masterRatio`).
-    *   Las ventanas que siguen siendo elegibles en ese monitor conservan su posición relativa (la posición `[0]` es la ventana **Master**; `[1..N-1]` conforman el **Stack**).
-    *   Las ventanas nuevas se insertan al final del Stack (o como Master si el usuario activa la opción `newWindowAsMaster`). Las ventanas que dejaron de ser elegibles en ese monitor se purgan del vector.
-2.  **Área útil y *gaps***:
-    *   Se obtiene `MONITORINFO mi{}; mi.cbSize = sizeof(mi); GetMonitorInfoW(hMon, &mi);`.
-    *   Sea `W = mi.rcWork` el área de trabajo (excluyendo la barra de tareas).
-    *   Se aplica `outerGap` (`go`) a los cuatro bordes:
-        *   `usableLeft = W.left + go`
-        *   `usableTop = W.top + go`
-        *   `usableWidth = (W.right - W.left) - 2 * go`
-        *   `usableHeight = (W.bottom - W.top) - 2 * go`
-    *   **Caso `N == 1` (una sola ventana en el monitor)**:
-        *   La ventana única ocupa `(usableLeft, usableTop, usableWidth, usableHeight)`.
-    *   **Caso `N >= 2` (1 Master + `N - 1` en Stack)** con `innerGap` (`gi`) y `ratio = clamp(masterRatio, 10, 90) / 100.0`:
-        *   `masterWidth = static_cast<int>((usableWidth - gi) * ratio)`
-        *   `stackLeft = usableLeft + masterWidth + gi`
-        *   `stackWidth = usableWidth - masterWidth - gi`
-        *   **Rectángulo visual objetivo de Master (`[0]`)**: `(usableLeft, usableTop, masterWidth, usableHeight)`.
-        *   **Rectángulos visuales objetivo del Stack (`[i]`, para `s = i - 1` en `0..S-1` donde `S = N - 1`)**:
-            *   `totalStackGaps = (S - 1) * gi`
-            *   `baseSlotHeight = (usableHeight - totalStackGaps) / S`
-            *   `slotTop = usableTop + s * (baseSlotHeight + gi)`
-            *   `slotHeight = (s == S - 1) ? (usableTop + usableHeight - slotTop) : baseSlotHeight` (absorbe el residuo de división entera en la última ventana para evitar desalineación de píxeles).
-3.  **Compensación de bordes invisibles DWM (`DWMWA_EXTENDED_FRAME_BOUNDS`)**:
-    *   En Windows 11, `GetWindowRect(hwnd, &rcWin)` incluye bordes invisibles de sombra/redimensionamiento (~7 px a izquierda, derecha y abajo), mientras que `DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &rcFrame, sizeof(rcFrame))` devuelve el borde visible real.
-    *   Para que el borde **visible** coincida exactamente con el rectángulo objetivo `T`:
-        *   `borderLeft   = rcFrame.left - rcWin.left`
-        *   `borderTop    = rcFrame.top - rcWin.top`
-        *   `borderRight  = rcWin.right - rcFrame.right`
-        *   `borderBottom = rcWin.bottom - rcFrame.bottom`
-        *   `finalX = T.left - borderLeft`
-        *   `finalY = T.top - borderTop`
-        *   `finalW = T.width + borderLeft + borderRight`
-        *   `finalH = T.height + borderTop + borderBottom`
-4.  **Aplicación de posiciones con protección anti-bloqueo**:
-    *   Se activa `g_isApplyingLayout = true`.
-    *   Se omiten ventanas cuyo `rcWin` actual ya esté a `<= 1 px` de `(finalX, finalY, finalW, finalH)` para evitar redibujados innecesarios.
-    *   Para aplicar el reposicionamiento sin que una ventana colgada (*Not Responding*) congele el hilo del mod, se utiliza `SetWindowPos(hwnd, nullptr, finalX, finalY, finalW, finalH, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_ASYNCWINDOWPOS)` (o lote `DeferWindowPos` solo para ventanas que respondan a `SendMessageTimeoutW(..., SMTO_ABORTIFHUNG, 15, ...)` con fallback inmediato a `SetWindowPos(..., SWP_ASYNCWINDOWPOS)`).
-    *   Al finalizar el pase, se programa un enfriamiento corto (30 ms) antes de restablecer `g_isApplyingLayout = false`, absorbiendo los eventos `EVENT_OBJECT_LOCATIONCHANGE` rezagados.
+1.  **Área útil**: Con `W = mi.rcWork` y `go = outerGap`:
+    *   `usableLeft = W.left + go`, `usableTop = W.top + go`
+    *   `usableWidth = (W.right - W.left) - 2 * go`, `usableHeight = (W.bottom - W.top) - 2 * go`
+2.  **Modo *Monocle* (`monocleHwnd != nullptr`)**:
+    *   Si `monocleHwnd` dejó de estar en `orderedWindows` (se cerró, minimizó, movió a otro escritorio o marcó como flotante), se restablece `monocleHwnd = nullptr` y se pasa al modo *Master-Stack*.
+    *   Mientras `monocleHwnd` sea válida, su rectángulo objetivo es `(usableLeft, usableTop, usableWidth, usableHeight)` y se aplica `SetWindowPos` con `HWND_TOP` (sin `SWP_NOZORDER`) para situarla por encima de las demás ventanas acopladas del monitor sin minimizar ni alterar el orden de `orderedWindows`.
+3.  **Modo *Master-Stack* (`monocleHwnd == nullptr`)**:
+    *   **`N == 1`**: `orderedWindows[0]` ocupa `(usableLeft, usableTop, usableWidth, usableHeight)`.
+    *   **`N >= 2`**: Con `gi = innerGap` y `ratio = clamp(masterRatio, 10, 90) / 100.0`:
+        *   Master (`[0]`): `(usableLeft, usableTop, masterWidth, usableHeight)` donde `masterWidth = static_cast<int>((usableWidth - gi) * ratio)`.
+        *   Stack (`[1..N-1]`, `S = N - 1`): `stackLeft = usableLeft + masterWidth + gi`, `stackWidth = usableWidth - masterWidth - gi`, altura base `(usableHeight - (S - 1) * gi) / S` (la última ventana absorbe el residuo entero).
+4.  **Compensación DWM y aplicación asíncrona**:
+    *   Se compensa la diferencia entre `GetWindowRect` y `DWMWA_EXTENDED_FRAME_BOUNDS` en los 4 bordes y se invoca `SetWindowPos(..., SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_ASYNCWINDOWPOS | (isMonocleTarget ? 0 : SWP_NOZORDER))` bajo la bandera `g_isApplyingLayout = true` con enfriamiento de 30 ms (`TIMER_COOLDOWN`).
 
-#### 2.4 Protocolo de Descarga Determinista (`Wh_ModUninit`)
+#### 2.4 Interacción con Ratón: *Drag-to-Swap* y *Drag-to-Resize* (`MOVESIZESTART` / `MOVESIZEEND`)
 
-En ambos mods, `Wh_ModUninit()` debe garantizar que ninguna instrucción del mod siga en ejecución cuando Windhawk descargue la DLL:
+Para distinguir con exactitud entre arrastrar una ventana para intercambiarla y arrastrar un borde compartido para cambiar `masterRatio` (teniendo en cuenta que en Win32 arrastrar el borde izquierdo de una ventana del Stack modifica su coordenada `left` mientras `right` queda fijo):
 
-*   **En Módulo A (`virtual-desktop-hotkeys.wh.cpp`)**:
-    *   Windhawk retira automáticamente el hook de `DispatchMessageW` al salir de `Wh_ModUninit`. Como los punteros COM (`ComPtr`) viven únicamente en el stack de la llamada dentro de `DispatchMessageW`, no quedan recursos asíncronos ni hilos pendientes.
-*   **En Módulo B (`hypr-tiling-wm.wh.cpp`)**:
-    1.  En `Wh_ModUninit()`, señalizar `g_shuttingDown.store(true, std::memory_order_release)`.
-    2.  Si `g_msgHwnd` es válido, publicar `PostMessageW(g_msgHwnd, WM_APP_SHUTDOWN, 0, 0)` (o `PostThreadMessageW(g_workerThreadId, WM_QUIT, 0, 0)`).
-    3.  Dentro del hilo dedicado, al recibir `WM_APP_SHUTDOWN`:
-        *   `KillTimer(g_msgHwnd, TIMER_RETILE)` y `KillTimer(g_msgHwnd, TIMER_COOLDOWN)`.
-        *   Iterar sobre todos los `HWINEVENTHOOK` registrados y llamar `UnhookWinEvent(hHook)`.
-        *   Iterar sobre todos los IDs de hotkeys registrados y llamar `UnregisterHotKey(g_msgHwnd, id)`.
-        *   Liberar `ComPtr<IVirtualDesktopManager>` (`spDesktopMgr.Reset()`).
-        *   `DestroyWindow(g_msgHwnd)` y `UnregisterClassW(...)`.
-        *   `PostQuitMessage(0)` para salir del bucle `GetMessageW`, llamar `CoUninitialize()` y retornar del procedimiento del hilo.
-    4.  En `Wh_ModUninit()`, ejecutar `WaitForSingleObject(g_workerThread, 3000)` seguido de `CloseHandle(g_workerThread)`.
+1.  **Captura inicial en `EVENT_SYSTEM_MOVESIZESTART(hwnd)`**:
+    *   Si `hwnd` pertenece a `orderedWindows` de algún `MonitorState`, se guarda `g_dragSession = { hwnd, hMon, idx, startFrame (DWMWA_EXTENDED_FRAME_BOUNDS), valid = true }`, se activa `g_isUserMoveSizing = true` y se cancela `TIMER_RETILE`.
+2.  **Reconciliación en `EVENT_SYSTEM_MOVESIZEEND(hwnd)`**:
+    *   Se restablece `g_isUserMoveSizing = false`. Si `g_dragSession.valid && g_dragSession.hwnd == hwnd`, se consulta el nuevo `endFrame` (`DWMWA_EXTENDED_FRAME_BOUNDS`) y `endMon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)`.
+    *   Sea `startW = startFrame.right - startFrame.left`, `endW = endFrame.right - endFrame.left` y umbral `kResizeThresholdPx = 4`:
+    *   **Rama A — *Drag-to-Resize* (`endMon == startMon`, `orderedWindows.size() >= 2`, `monocleHwnd == nullptr` y `std::abs(endW - startW) > kResizeThresholdPx`)**:
+        *   *Si `hwnd == orderedWindows[0]` (Master)* y se arrastró su **borde derecho** (`std::abs(endFrame.left - startFrame.left) <= kResizeThresholdPx` y `std::abs(endFrame.right - startFrame.right) > kResizeThresholdPx`):
+            *   `newMasterWidth = endFrame.right - usableLeft`
+            *   `monState.masterRatio = std::clamp(static_cast<int>(std::lround(100.0 * newMasterWidth / std::max(1, usableWidth - innerGap))), 10, 90)`
+        *   *Si `hwnd` es una ventana del **Stack** (`idx >= 1`)* y se arrastró su **borde izquierdo** (`std::abs(endFrame.right - startFrame.right) <= kResizeThresholdPx` y `std::abs(endFrame.left - startFrame.left) > kResizeThresholdPx`):
+            *   `newMasterWidth = (endFrame.left - innerGap) - usableLeft`
+            *   `monState.masterRatio = std::clamp(static_cast<int>(std::lround(100.0 * newMasterWidth / std::max(1, usableWidth - innerGap))), 10, 90)`
+    *   **Rama B — *Drag-to-Swap* (`endMon == startMon` y `std::abs(endW - startW) <= kResizeThresholdPx`)**:
+        *   Se obtiene el punto de suelta `POINT ptDrop` con `GetCursorPos(&ptDrop)` (con respaldo al centro geométrico de `endFrame`).
+        *   Se busca en `orderedWindows` del mismo monitor otra ventana `targetHwnd != hwnd` cuyo rectángulo visible `targetFrame` (`DWMWA_EXTENDED_FRAME_BOUNDS`) contenga a `ptDrop` (`PtInRect(&targetFrame, ptDrop)`).
+        *   Si existe coincidencia en `dstIdx`, se ejecuta `std::swap(monState.orderedWindows[srcIdx], monState.orderedWindows[dstIdx])`.
+    *   Se limpia `g_dragSession.valid = false` y se programa `SetTimer(g_msgHwnd, TIMER_RETILE, debounceMs, nullptr)` para alinear todas las ventanas al nuevo orden o proporción.
+
+---
+
+### 3. Arquitectura del Módulo C: `mods/hypr-app-launcher.wh.cpp`
+
+#### 3.1 Modelo de Hilos e Intercepción Híbrida (`RegisterHotKey` + `DispatchMessageW`)
+
+`mods/hypr-app-launcher.wh.cpp` evita `WH_KEYBOARD_LL` combinando un hilo dedicado con ventana `HWND_MESSAGE` (`g_launcherMsgHwnd`) para atajos libres (`Win + Alt + A`, `Win + Alt + G`, etc.) y un hook ligero en `DispatchMessageW` activo únicamente para slots cuyo atajo pertenezca ya a `explorer.exe` (como `Win + Q` o `Win + Enter` si están ocupados por el Shell):
+
+```mermaid
+sequenceDiagram
+    participant User as Usuario (Teclado)
+    participant Disp as DispatchMessageW_Hook (Hilo UI explorer.exe)
+    participant Worker as Hilo Launcher (HWND_MESSAGE)
+    participant Win32 as EnumWindows / ShellExecuteW / DWM
+
+    Note over Disp,Worker: En Wh_ModInit / Reload: cada Slot 1..4 intenta RegisterHotKey en HWND_MESSAGE;<br/>solo si devuelve ERROR_HOTKEY_ALREADY_REGISTERED se activa en la tabla de DispatchMessageW_Hook.
+
+    alt Slot registrado vía RegisterHotKey (ej. Win + Alt + A)
+        User->>Worker: WM_HOTKEY directo en HWND_MESSAGE
+    else Slot interceptado en Shell (ej. Win + Q)
+        User->>Disp: WM_HOTKEY en hilo UI de explorer.exe
+        Disp->>Disp: AllowSetForegroundWindow(GetCurrentProcessId())
+        Disp->>Worker: PostMessageW(g_launcherMsgHwnd, WM_APP_TRIGGER_SLOT, slotIdx, 0)
+        Disp-->>User: Retorna 0 (bloquea acción nativa del Shell)
+    end
+
+    Worker->>Win32: Buscar HWND elegible por matchExe y/o matchTitle
+    alt No existe instancia abierta
+        Worker->>Win32: ShellExecuteW(nullptr, "open", target, args, nullptr, SW_SHOWNORMAL)
+    else Existe instancia y GetForegroundWindow() != targetHwnd
+        opt IsIconic(targetHwnd)
+            Worker->>Win32: ShowWindowAsync(targetHwnd, SW_RESTORE)
+        end
+        Worker->>Win32: SetForegroundWindow(targetHwnd) (fallback SwitchToThisWindow)
+    else Existe instancia y GetForegroundWindow() == targetHwnd
+        opt minimizeOnRefocus == true
+            Worker->>Win32: ShowWindowAsync(targetHwnd, SW_MINIMIZE)
+        end
+    end
+```
+
+*   **Parser de atajos y tabla libre de bloqueos**:
+    *   Cada slot acepta una cadena legible (ej. `"Win+Alt+A"`, `"Win+Shift+Enter"`, `"Win+Q"`, o `""` para desactivar el slot), convirtiendo tokens `Win` (`MOD_WIN`), `Alt` (`MOD_ALT`), `Ctrl` (`MOD_CONTROL`), `Shift` (`MOD_SHIFT`) y tecla final (`A-Z`, `0-9`, `F1-F24`, `Enter`, `Space`, `Tab`, `Esc`).
+    *   `g_hasShellIntercepts` (`std::atomic<bool>`) permite que `DispatchMessageW_Hook` retorne en dos instrucciones cuando todos los slots configurados se registraron directamente con `RegisterHotKey` en `g_launcherMsgHwnd`.
+    *   Jamás se invoca `ShellExecuteW` ni `EnumWindows` dentro de `DispatchMessageW_Hook`: toda búsqueda de procesos y apertura de ejecutables/URLs ocurre en el hilo trabajador de `g_launcherMsgHwnd` para no introducir pausas de disco en el hilo UI de `explorer.exe`.
+
+#### 3.2 Algoritmo *Smart Toggle* y Reglas de Coincidencia
+
+Para un slot disparado `(target, args, matchExe, matchTitle)`:
+
+1.  **Deducción de criterio de búsqueda**:
+    *   Si `matchExe` está vacío y `target` no es una URL (`http://`, `https://`, protocolos URI) y termina en `.exe`, se extrae automáticamente el nombre de archivo base de `target` (ej. `C:\...\Antigravity.exe` → `Antigravity.exe`) como criterio de proceso.
+    *   Si `target` es una URL (ej. `https://gemini.google.com`), la coincidencia se rige por `matchTitle` (ej. `"Gemini"`) y opcionalmente `matchExe` si el usuario desea restringirla a un navegador concreto.
+2.  **Búsqueda de ventana candidata (`EnumWindows` en orden Z superior a inferior)**:
+    *   Se descartan ventanas invisibles (`!IsWindowVisible`), hijas o con dueño (`GetAncestor(hwnd, GA_ROOT) != hwnd || GetWindow(hwnd, GW_OWNER) != nullptr`), clases del Shell (`Progman`, `WorkerW`, `Shell_TrayWnd`, `Shell_SecondaryTrayWnd`) y ventanas con estilo `WS_EX_TOOLWINDOW`.
+    *   Se consulta `DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))`: se descartan marcos UWP suspendidos (`cloaked & (DWM_CLOAKED_APP | DWM_CLOAKED_INHERITED)`), pero se aceptan ventanas con `DWM_CLOAKED_SHELL` (ubicadas en otro escritorio virtual) para enfocar la instancia existente en lugar de abrir duplicados.
+    *   Se evalúan en modo *case-insensitive* `matchExe` (contra el nombre base de `QueryFullProcessImageNameW`, resolviendo hijo `CoreWindow` en `ApplicationFrameHost.exe`) y `matchTitle` (subcadena dentro de `GetWindowTextW`). Si ambos están definidos en el slot, ambos deben coincidir. La primera ventana en orden Z que cumpla la regla se selecciona como `targetHwnd`.
+3.  **Transición de estado (*Smart Toggle*)**:
+    *   **Estado 1 — Sin instancia (`targetHwnd == nullptr`)**: Llama a `ShellExecuteW(nullptr, L"open", slot.target.c_str(), slot.args.empty() ? nullptr : slot.args.c_str(), nullptr, SW_SHOWNORMAL)`.
+    *   **Estado 2 — Instancia en segundo plano o minimizada (`GetForegroundWindow() != targetHwnd`)**:
+        *   Si `IsIconic(targetHwnd)`, ejecuta `ShowWindowAsync(targetHwnd, SW_RESTORE)`.
+        *   Ejecuta `SetForegroundWindow(targetHwnd)`; si devuelve `FALSE` (por ejemplo, mientras la ventana sale del estado `WS_ICONIC`), aplica `SwitchToThisWindow(targetHwnd, TRUE)` como respaldo no bloqueante.
+    *   **Estado 3 — Instancia ya enfocada (`GetForegroundWindow() == targetHwnd`)**:
+        *   Si `minimizeOnRefocus == true` y no es ventana protegida del Shell, ejecuta `ShowWindowAsync(targetHwnd, SW_MINIMIZE)` sin cerrar la aplicación.
+
+---
+
+### 4. Protocolo de Descarga Determinista (`Wh_ModUninit`) en los 3 Módulos
+
+*   **Módulo A (`virtual-desktop-hotkeys.wh.cpp`)**: Windhawk retira el hook de `DispatchMessageW`; al residir todos los `ComPtr` en el stack de cada llamada, no existen hilos ni punteros globales que liberar.
+*   **Módulo B (`hypr-tiling-wm.wh.cpp`)**:
+    1.  Señaliza `g_shuttingDown.store(true, std::memory_order_release)` y desactiva la intercepción en `DispatchMessageW_Hook`.
+    2.  Envía `PostMessageW(g_msgHwnd, WM_APP_SHUTDOWN, 0, 0)`, donde el hilo STA ejecuta `KillTimer`, `UnhookWinEvent`, `UnregisterHotKey`, libera `IVirtualDesktopManager`, destruye `g_msgHwnd`, llama a `PostQuitMessage(0)` y ejecuta `CoUninitialize()`.
+    3.  Espera en `Wh_ModUninit` con `WaitForSingleObject(g_workerThread, 3000)` + `CloseHandle(g_workerThread)`.
+    4.  Si `g_prevAltTabState.modifiedByMod == true`, restaura `VirtualDesktopAltTabFilter` en `HKCU` y notifica con `SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, reinterpret_cast<LPARAM>(L"TraySettings"))`.
+*   **Módulo C (`hypr-app-launcher.wh.cpp`)**:
+    1.  Señaliza `g_shuttingDown.store(true)` y pone `g_hasShellIntercepts.store(false)`.
+    2.  Envía `PostMessageW(g_launcherMsgHwnd, WM_APP_SHUTDOWN, 0, 0)`, donde el hilo trabajador llama `UnregisterHotKey` para los slots registrados, destruye `g_launcherMsgHwnd` y termina el bucle de mensajes.
+    3.  Sincroniza la salida con `WaitForSingleObject(g_launcherThread, 3000)` + `CloseHandle(g_launcherThread)`.
 
 --------------------------------------------------------------------------------
 
@@ -290,38 +345,54 @@ En ambos mods, `Wh_ModUninit()` debe garantizar que ninguna instrucción del mod
 
 | # | Escenario de Fallo en Windows 11 | Módulo | Severidad | Causa Raíz | Mitigación Exacta en el Diseño |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **R1** | **Cambio de vtable de `IVirtualDesktopManagerInternal` en actualización acumulativa (UBR)** | Mod A | Crítica (Crash de `explorer.exe`) | Microsoft altera parámetros de métodos (ej. eliminar `HMONITOR` en `22621.2215+`) sin cambiar el número de build mayor. | Tabla explícita `(Build, MinUBR)` leyendo `HKLM\...\CurrentVersion` + validación `QueryService`/`QueryInterface` + prueba de humo `GetCount` al iniciar. Si el par `(Build, UBR)` no está validado, degradar a `Tier::Unsupported` (`Wh_Log` + `no-op`). |
-| **R2** | **`E_ACCESSDENIED` al mover ventanas de otros procesos a otro escritorio virtual** | Mod A | Alta (Fallo funcional) | `IVirtualDesktopManager::MoveWindowToDesktop` público rechaza `HWND`s que no pertenecen al proceso llamador. | Usar `IApplicationViewCollection::GetViewForHwnd(hwnd, &spView)` seguido de `IVirtualDesktopManagerInternal::MoveViewToDesktop(spView, spDesktop)`. |
-| **R3** | **Mover la propia barra de tareas o el fondo de escritorio con `Win + Shift + N`** | Mod A | Alta (Corrupción visual del Shell) | Si el usuario presiona `Win + Shift + N` cuando el foco está en el escritorio o en la barra de tareas, `GetForegroundWindow()` devuelve `Progman`, `WorkerW` o `Shell_TrayWnd`. | Validar clase y proceso de `GetForegroundWindow()` antes de mover: rechazar `Progman`, `WorkerW`, `Shell_TrayWnd`, `Shell_SecondaryTrayWnd` y `Windows.UI.Core.CoreWindow` del Shell. |
-| **R4** | **Sobrecarga o re-entrancia en `DispatchMessageW`** | Mod A | Alta (Micro-stutter del Shell) | `DispatchMessageW` procesa miles de mensajes por segundo en todos los hilos de `explorer.exe`. | *Fast-path* de 2 instrucciones sin locks ni asignaciones: `if (!lpMsg \|\| lpMsg->message != WM_HOTKEY) return OriginalDispatchMessageW(lpMsg);`. |
-| **R5** | **Callback colgante de `SetWinEventHook` al recompilar o desactivar el mod** | Mod B | Crítica (Access Violation al descargar DLL) | Si la DLL del mod se descarga mientras un `HWINEVENTHOOK` sigue activo o un mensaje está en vuelo, Windows salta a memoria liberada. | Ejecutar `UnhookWinEvent` **dentro del mismo hilo STA** antes de salir del bucle de mensajes y sincronizar `Wh_ModUninit` con `WaitForSingleObject(g_workerThread, 3000)`. |
-| **R6** | **Tormenta de eventos (`EVENT_OBJECT_LOCATIONCHANGE` / `SHOW` / `FOREGROUND`)** | Mod B | Alta (Bucle infinito / 100% CPU) | `SetWindowPos` dispara nuevos eventos de ubicación/foco que volverían a disparar el motor de tiling. | Bandera `g_isApplyingLayout` + enfriamiento de 30 ms + *debounce* unificado de 40 ms (`SetTimer` con mismo ID `TIMER_RETILE` que reinicia la cuenta regresiva) + no suscribirse a `EVENT_OBJECT_LOCATIONCHANGE` continuo, sino solo a `EVENT_SYSTEM_MOVESIZESTART/END`. |
-| **R7** | **Ventana colgada (*Not Responding*) congela a `explorer.exe`** | Mod B | Crítica (Congelamiento del Shell) | `SetWindowPos` síncrono envía `WM_WINDOWPOSCHANGING`/`WM_SIZE` y espera respuesta del hilo destino. | Toda operación vive en el hilo dedicado (nunca en el hilo UI de `explorer.exe`) y utiliza el flag `SWP_ASYNCWINDOWPOS` para que el kernel ensobe el redimensionamiento sin bloquear al hilo llamador. |
-| **R8** | **Ventana elevada (Administrador) bloqueada por UIPI** | Mod B | Media (Fallo de lote `DeferWindowPos`) | Un proceso Medium IL (`explorer.exe`) recibe `ERROR_ACCESS_DENIED` tanto al consultar `OpenProcess`/`OpenProcessToken` sobre un proceso High/System IL como al llamar `SetWindowPos` sobre su `HWND` (lo que abortaría un lote `EndDeferWindowPos`). | En la Etapa 9, interpretar de inmediato cualquier `ERROR_ACCESS_DENIED` en `OpenProcess` u `OpenProcessToken` como proceso elevado/protegido y descartar la ventana silenciosamente (sin tratarlo como error); si el token es legible, filtrar igualmente `TokenIntegrityLevel >= SECURITY_MANDATORY_HIGH_RID` y aplicar `SetWindowPos` individual con `SWP_ASYNCWINDOWPOS`. |
-| **R9** | **Ventanas UWP ocultas o de otros escritorios virtuales entran al layout** | Mod B | Alta (Huecos vacíos en pantalla) | `IsWindowVisible` devuelve `TRUE` para apps UWP suspendidas y para ventanas ubicadas en otros escritorios virtuales. | Filtrar obligatoriamente con `DwmGetWindowAttribute(DWMWA_CLOAKED) == 0` y `IVirtualDesktopManager::IsWindowOnCurrentVirtualDesktop(hwnd) == TRUE`. |
-| **R10** | **Ventana destruida en mitad del cálculo de layout (TOCTOU)** | Mod B | Media (Hueco temporal en layout) | Una ventana puede cerrarse entre `EnumWindows` y `SetWindowPos`. | Si `SetWindowPos` falla con `ERROR_INVALID_WINDOW_HANDLE` (o `!IsWindow(hwnd)`), purgar el `HWND` inmediatamente y reprogramar un `SetTimer` de 40 ms para reajustar las ventanas restantes. |
+| **R1** | **Cambio de vtable de `IVirtualDesktopManagerInternal` en actualización acumulativa (UBR)** | Mod A | Crítica (Crash de `explorer.exe`) | Microsoft modifica firmas o IIDs entre revisiones sin cambiar el build mayor. | Tabla `(Build, UBR)` + sondeo activo `GetCount`/`GetDesktops`/`GetAt` en `Wh_ModInit`. Si ningún candidato pasa el sondeo, operar en `VtableLayout::Unsupported` (`no-op`). |
+| **R2** | **`E_ACCESSDENIED` al mover ventanas de otros procesos entre escritorios** | Mod A | Alta (Fallo funcional) | `IVirtualDesktopManager::MoveWindowToDesktop` público rechaza `HWND`s externos. | Usar `IApplicationViewCollection::GetViewForHwnd` + `IVirtualDesktopManagerInternal::MoveViewToDesktop`. |
+| **R3** | **Cerrar o mover ventanas críticas del Shell (`Win + Shift + N` o `Win + Shift + Q`)** | Mod A / Mod B | Alta (Corrupción o diálogo de apagado del Shell) | Enviar `MoveViewToDesktop` o `WM_CLOSE` a `Progman`, `WorkerW` o `Shell_TrayWnd` oculta la barra de tareas o invoca el cierre de Windows. | Filtrar explícitamente `Progman`, `WorkerW`, `Shell_TrayWnd`, `Shell_SecondaryTrayWnd` y `Windows.UI.Core.CoreWindow` propiedad de `explorer.exe` antes de mover, minimizar o enviar `WM_CLOSE`. |
+| **R4** | **Sobrecarga en `DispatchMessageW` con 3 mods activos** | Mod A / B / C | Alta (Micro-stutter del Shell) | `DispatchMessageW` despacha miles de mensajes por segundo en `explorer.exe`. | *Fast-path* de comparación entera (`lpMsg->message != WM_HOTKEY`) y banderas `std::atomic<bool>` (`memory_order_relaxed`) sin mutexes ni asignaciones dinámicas. |
+| **R5** | **Callback colgante de `SetWinEventHook` al descargar la DLL** | Mod B | Crítica (Access Violation) | Descargar el mod con un `HWINEVENTHOOK` activo o mensaje en vuelo ejecuta código liberado. | Llamar `UnhookWinEvent` dentro del propio hilo STA antes de salir del bucle de mensajes y esperar con `WaitForSingleObject(g_workerThread, 3000)` en `Wh_ModUninit`. |
+| **R6** | **Tormenta de eventos al aplicar el layout** | Mod B | Alta (Bucle infinito / alto CPU) | `SetWindowPos` dispara eventos de foco/ubicación que re-dispararían el motor. | Bandera `g_isApplyingLayout` + enfriamiento de 30 ms + *debounce* consolidado de 40 ms (`TIMER_RETILE`) + suscripción solo a `MOVESIZESTART/END` en vez de `LOCATIONCHANGE` continuo. |
+| **R7** | **Ventana colgada (*Not Responding*) bloquea el redimensionado** | Mod B | Crítica (Congelamiento) | `SetWindowPos` síncrono espera respuesta del hilo dueño del `HWND` destino. | Ejecutar todo en el hilo STA dedicado usando `SWP_ASYNCWINDOWPOS`. |
+| **R8** | **Ventana elevada (Administrador) bloqueada por UIPI** | Mod B / Mod C | Media (Operación ignorada o fallo de lote) | `explorer.exe` (*Medium IL*) recibe `ERROR_ACCESS_DENIED` al inspeccionar o manipular procesos *High/System IL*. | Tratar `ERROR_ACCESS_DENIED` en `OpenProcess`/`OpenProcessToken` y `TokenIntegrityLevel >= SECURITY_MANDATORY_HIGH_RID` como exclusión silenciosa en Módulo B y fallo controlado sin reintentos en Módulo C. |
+| **R9** | **Marcos UWP suspendidos o ventanas de otros escritorios entran al tiling** | Mod B / Mod C | Alta (Huecos vacíos o falso match) | `IsWindowVisible` devuelve `TRUE` en ventanas *cloaked*. | En Módulo B exigir `DWMWA_CLOAKED == 0` y `IsWindowOnCurrentVirtualDesktop == TRUE`. En Módulo C descartar `DWM_CLOAKED_APP \| DWM_CLOAKED_INHERITED` permitiendo `DWM_CLOAKED_SHELL` para enfocar instancias globales sin duplicarlas. |
+| **R10** | **Ventana cerrada entre `EnumWindows` y `SetWindowPos` (TOCTOU)** | Mod B | Media (Hueco temporal) | Un proceso destruye su `HWND` en mitad del cálculo. | Si `!IsWindow(hwnd)` o `SetWindowPos` devuelve `ERROR_INVALID_WINDOW_HANDLE`, purgar el `HWND` y reprogramar `TIMER_RETILE`. |
+| **R11** | **Bloqueo en `WM_SETTINGCHANGE` o cambio permanente de `Alt + Tab` del usuario** | Mod B | Media (Hang al iniciar o residuo en Registro) | `SendMessageW(HWND_BROADCAST, ...)` espera indefinidamente a ventanas colgadas; escribir en `HKCU` sin respaldo altera el sistema tras desinstalar. | Usar exclusivamente `SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, (LPARAM)L"TraySettings")` y respaldar/restaurar `VirtualDesktopAltTabFilter` en `Wh_ModInit`/`Wh_ModUninit`. |
+| **R12** | **Falsa detección al redimensionar el borde izquierdo del Stack con el ratón** | Mod B | Media (*Drag-to-Resize* ignorado o tratado como swap) | En Win32, mover el borde izquierdo de una ventana cambia su coordenada `left` (su origen X) mientras `right` permanece fijo. | Guardar `startFrame` en `MOVESIZESTART` y detectar *Drag-to-Resize* por cambio de ancho (`abs(endW - startW) > 4`) con borde opuesto fijo (`left` fijo en Master, `right` fijo en Stack), separándolo de *Drag-to-Swap* (`abs(endW - startW) <= 4`). |
+| **R13** | **Pausa de E/S en el hilo UI de `explorer.exe` al ejecutar `ShellExecuteW`** | Mod C | Alta (Congelamiento temporal de la barra de tareas) | `ShellExecuteW` lee el Registro de clases, iconos y disco al abrir ejecutables o URLs. | Nunca llamar `ShellExecuteW` desde `DispatchMessageW_Hook`; publicar siempre `WM_APP_TRIGGER_SLOT` hacia `g_launcherMsgHwnd` para que la apertura ocurra fuera del hilo UI del Shell. |
+| **R14** | **Restricción de `SetForegroundWindow` al enfocar desde un hilo secundario o tras `SW_RESTORE`** | Mod C | Media (La ventana parpadea en la barra de tareas sin ganar foco) | Al reenviar un hotkey con `PostMessageW` o restaurar una ventana minimizada con `ShowWindowAsync`, `SetForegroundWindow` puede ser rechazado. | Llamar `AllowSetForegroundWindow(GetCurrentProcessId())` en el hook antes de postear y usar `SwitchToThisWindow(targetHwnd, TRUE)` como respaldo si `SetForegroundWindow` retorna `FALSE`. |
 
 --------------------------------------------------------------------------------
 
 ## Alternatives Considered
 
-### Alternativa A: Hook global `WH_KEYBOARD_LL` para capturar `Win + [1-9]` y atajos de tiling
+### Alternativa A: Hook global `WH_KEYBOARD_LL` para capturar `Win + [1-9]`, cierre de ventanas y lanzador de apps
 
-*   **Pros**: Independiente de cómo `explorer.exe` registre los atajos de la barra de tareas; captura teclas antes que cualquier ventana.
-*   **Cons**: Obliga al kernel a cambiar de contexto hacia `explorer.exe` en **cada pulsación de tecla del sistema operativo**, introduce latencia global de entrada si el hilo se retrasa y puede ser marcado por motores anti-cheat de videojuegos.
-*   **Reason for Rejection**: `Rejected by author: introduce latencia global de teclado y riesgo con sistemas anti-cheat; el hook a DispatchMessageW (Mod A) y RegisterHotKey en HWND_MESSAGE (Mod B) operan sin hooks globales de teclado.`
+*   **Pros**: Captura cualquier combinación de teclas antes que el Shell y sin depender de `RegisterHotKey` ni `DispatchMessageW`.
+*   **Cons**: Fuerza un cambio de contexto hacia `explorer.exe` en **cada pulsación de tecla de todo el sistema operativo**, degrada la latencia global de entrada si el proceso se retrasa y genera alertas o bloqueos en sistemas anti-cheat de videojuegos.
+*   **Reason for Rejection**: `Rejected by author: añade latencia global de teclado en todo el sistema y fricción con software anti-cheat; la combinación de RegisterHotKey en HWND_MESSAGE y hook puntual a DispatchMessageW resuelve los tres módulos sin hooks globales.`
 
-### Alternativa B: Interceptar únicamente `RegisterHotKey` en `explorer.exe` para el Módulo A
+### Alternativa B: Interceptar únicamente `RegisterHotKey` en `explorer.exe` para atajos propios del Shell
 
-*   **Pros**: Permite bloquear el registro original de `Win + [1-9]` al arrancar `explorer.exe`.
-*   **Cons**: `explorer.exe` llama a `RegisterHotKey` una sola vez durante la creación de `Shell_TrayWnd`. Si el usuario activa, edita o recarga el mod en Windhawk con la sesión ya iniciada (*hot-reload*), el hook no se dispara hasta matar y reiniciar `explorer.exe`.
-*   **Reason for Rejection**: `Rejected by author: rompe la activación y recarga en caliente en Windhawk; interceptar WM_HOTKEY en DispatchMessageW funciona de inmediato sin reiniciar el Shell.`
+*   **Pros**: Evita inspeccionar mensajes `WM_HOTKEY` en tiempo de ejecución si se bloquea el registro al iniciar sesión.
+*   **Cons**: `explorer.exe` registra sus atajos de barra de tareas y búsqueda una sola vez durante el arranque de `Shell_TrayWnd`. Al instalar, editar o recargar un mod en Windhawk con la sesión ya abierta (*hot-reload*), el hook no surte efecto hasta matar y reiniciar `explorer.exe`.
+*   **Reason for Rejection**: `Rejected by author: impide la activación y recarga en caliente en Windhawk; interceptar WM_HOTKEY en DispatchMessageW opera al instante sin reiniciar explorer.exe.`
 
-### Alternativa C: Ejecutar `SetWinEventHook` y el cálculo de tiling en el hilo UI principal de `explorer.exe`
+### Alternativa C: Ejecutar `SetWinEventHook`, `EnumWindows` y `ShellExecuteW` en el hilo UI principal de `explorer.exe`
 
-*   **Pros**: No requiere gestionar la creación y cierre de un hilo secundario.
-*   **Cons**: Cualquier enumeración de ventanas (`EnumWindows`), consulta DWM/COM o retraso en `SetWindowPos` compite directamente con el renderizado de la barra de tareas y el menú Inicio, y complica el desmontaje limpio en `Wh_ModUninit`.
-*   **Reason for Rejection**: `Rejected by author: riesgo directo de degradar la fluidez del hilo UI de explorer.exe; el hilo STA dedicado con HWND_MESSAGE aísla por completo la carga de trabajo.`
+*   **Pros**: Evita crear y sincronizar hilos trabajadores dedicados en los Módulos B y C.
+*   **Cons**: Consultas DWM/COM, recorridos de ventanas y aperturas de disco en `ShellExecuteW` compiten con el pintado de la barra de tareas y el menú Inicio, además de complicar el vaciado de callbacks al descargar la DLL.
+*   **Reason for Rejection**: `Rejected by author: expone el hilo UI de explorer.exe a bloqueos de E/S y contención; los hilos dedicados con HWND_MESSAGE aíslan la carga de los Módulos B y C.`
+
+### Alternativa D: Unificar los tres módulos en un único archivo monolítico `.wh.cpp`
+
+*   **Pros**: Permite compartir utilidades Win32/COM en un solo binario compilado.
+*   **Cons**: Obliga a todos los usuarios a cargar el motor de tiling y el lanzador aunque solo busquen atajos de escritorios virtuales, acopla fallos entre subsistemas independientes y dificulta publicar cada herramienta por separado en `ramensoftware/windhawk-mods`.
+*   **Reason for Rejection**: `Rejected by author: viola el aislamiento de fallos y la adopción modular en el catálogo oficial de Windhawk; mantener 3 mods autocontenidos permite activar o actualizar cada uno por separado.`
+
+### Alternativa E: Suprimir `WS_CAPTION` con `SetWindowLongPtrW` para ocultar barras de título en el Módulo B
+
+*   **Pros**: Acerca la apariencia visual a un gestor *tiling* clásico de Linux sin barras superiores.
+*   **Cons**: En Windows 11, las aplicaciones con *Client-Side Decorations* (Chrome, Edge, Windows Terminal, Antigravity/Electron y el Explorador de Archivos con pestañas) dibujan pestañas y controles dentro del marco extendido DWM (`DwmExtendFrameIntoClientArea`); retirar `WS_CAPTION` recorta o congela la barra de pestañas, rompe `WM_NCCALCSIZE` y elimina las esquinas redondeadas nativas.
+*   **Reason for Rejection**: `Rejected by author: corrompe la interfaz y los controles integrados de navegadores, terminales e IDEs modernos en Windows 11.`
 
 --------------------------------------------------------------------------------
 
@@ -329,7 +400,7 @@ En ambos mods, `Wh_ModUninit()` debe garantizar que ninguna instrucción del mod
 
 ### 1. Esquema Final de `// ==WindhawkModSettings==` (YAML)
 
-#### Módulo A: `mods/virtual-desktop-hotkeys.wh.cpp`
+#### Módulo A: `mods/virtual-desktop-hotkeys.wh.cpp` (`v1.0.0`)
 
 ```yaml
 // ==WindhawkModSettings==
@@ -354,7 +425,13 @@ En ambos mods, `Wh_ModUninit()` debe garantizar que ninguna instrucción del mod
 /*
 - enabledByDefault: true
   $name: Enable tiling on startup
-  $description: Automatically tile eligible windows as soon as the mod loads (can be toggled anytime with Win+Alt+T).
+  $description: Automatically tile eligible windows as soon as the mod loads (toggle anytime with Win+Alt+T).
+- isolateAltTabPerDesktop: true
+  $name: Isolate Alt+Tab to current virtual desktop
+  $description: Set VirtualDesktopAltTabFilter=1 while active so native Alt+Tab only shows windows on the current virtual desktop (restores previous setting on unload).
+- closeWindowHotkey: "Win+Shift+Q"
+  $name: Close active window hotkey
+  $description: Shortcut to send WM_CLOSE to the focused non-shell window (uses RegisterHotKey with DispatchMessageW fallback if reserved by Explorer).
 - innerGap: 8
   $name: Inner gap (px)
   $description: Space in pixels between adjacent tiled windows (0-64).
@@ -378,16 +455,95 @@ En ambos mods, `Wh_ModUninit()` debe garantizar que ninguna instrucción del mod
   $description: Comma-separated list of executable names (.exe) that should always remain floating.
 - debugLogging: false
   $name: Enable diagnostic logging
-  $description: Log window eligibility decisions, layout geometry calculations, and hotkey events to Windhawk log output.
+  $description: Log window eligibility decisions, layout geometry calculations, mouse swap/resize, and hotkey events to Windhawk log output.
+*/
+// ==/WindhawkModSettings==
+```
+
+#### Módulo C: `mods/hypr-app-launcher.wh.cpp`
+
+> [!NOTE]
+> **Resolución de nombres `.exe` instalados por usuario**: En instalaciones estándar por usuario en Windows 11 (como `Antigravity.exe` en `%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe`), el binario principal no siempre se registra en `PATH` ni en `HKCU\...\App Paths` (donde suele exponerse solo el wrapper CLI `agy.cmd`). Por ello, cuando `app<N>Target` sea un nombre simple `<Nombre>.exe` no hallado por `SearchPathW`, el Módulo C expandirá variables de entorno (`ExpandEnvironmentStringsW`) y probará `%LOCALAPPDATA%\Programs\<Nombre>\<Nombre>.exe` y `%ProgramFiles%\<Nombre>\<Nombre>.exe` antes de invocar `ShellExecuteW`.
+
+```yaml
+// ==WindhawkModSettings==
+/*
+- minimizeOnRefocus: true
+  $name: Minimize window when already focused
+  $description: Minimize the matched window when pressing its shortcut while already focused (never closes the app).
+- app1Hotkey: "Win+Alt+A"
+  $name: "Slot 1: Hotkey"
+  $description: Shortcut for Slot 1 (e.g. Win+Alt+A, Win+Enter). Leave empty to disable slot.
+- app1Target: "Antigravity.exe"
+  $name: "Slot 1: Target executable or URL"
+  $description: Executable name, full path (supports %LOCALAPPDATA%), or URL to open when not running.
+- app1Args: ""
+  $name: "Slot 1: Launch arguments"
+  $description: Optional command-line arguments passed when launching Slot 1.
+- app1MatchExe: "Antigravity.exe"
+  $name: "Slot 1: Match process name (.exe)"
+  $description: Optional process name to match existing windows (auto-inferred when Target ends with .exe).
+- app1MatchTitle: ""
+  $name: "Slot 1: Match window title substring"
+  $description: Optional case-insensitive title substring used to locate an existing window.
+- app2Hotkey: "Win+Alt+G"
+  $name: "Slot 2: Hotkey"
+  $description: Shortcut for Slot 2. Leave empty to disable slot.
+- app2Target: "https://gemini.google.com"
+  $name: "Slot 2: Target executable or URL"
+  $description: Executable name, full path, or URL to open when no matching window exists.
+- app2Args: ""
+  $name: "Slot 2: Launch arguments"
+  $description: Optional command-line arguments passed when launching Slot 2.
+- app2MatchExe: ""
+  $name: "Slot 2: Match process name (.exe)"
+  $description: Optional browser/PWA executable filter for Slot 2 (leave empty to match any browser).
+- app2MatchTitle: "Gemini"
+  $name: "Slot 2: Match window title substring"
+  $description: Case-insensitive title substring used to locate an existing Gemini tab/PWA window.
+- app3Hotkey: ""
+  $name: "Slot 3: Hotkey"
+  $description: Shortcut for Slot 3. Leave empty to disable slot.
+- app3Target: ""
+  $name: "Slot 3: Target executable or URL"
+  $description: Executable name, full path, or URL for Slot 3.
+- app3Args: ""
+  $name: "Slot 3: Launch arguments"
+  $description: Optional command-line arguments passed when launching Slot 3.
+- app3MatchExe: ""
+  $name: "Slot 3: Match process name (.exe)"
+  $description: Optional process name filter for Slot 3.
+- app3MatchTitle: ""
+  $name: "Slot 3: Match window title substring"
+  $description: Optional case-insensitive title substring for Slot 3.
+- app4Hotkey: ""
+  $name: "Slot 4: Hotkey"
+  $description: Shortcut for Slot 4. Leave empty to disable slot.
+- app4Target: ""
+  $name: "Slot 4: Target executable or URL"
+  $description: Executable name, full path, or URL for Slot 4.
+- app4Args: ""
+  $name: "Slot 4: Launch arguments"
+  $description: Optional command-line arguments passed when launching Slot 4.
+- app4MatchExe: ""
+  $name: "Slot 4: Match process name (.exe)"
+  $description: Optional process name filter for Slot 4.
+- app4MatchTitle: ""
+  $name: "Slot 4: Match window title substring"
+  $description: Optional case-insensitive title substring for Slot 4.
+- debugLogging: false
+  $name: Enable diagnostic logging
+  $description: Log hotkey registration mode, window matching results, and Smart Toggle transitions to Windhawk log output.
 */
 // ==/WindhawkModSettings==
 ```
 
 ### 2. Presupuesto de Rendimiento y Latencia
 
-*   **Ruta rápida de `DispatchMessageW` (Mod A)**: `< 5 ns` por mensaje cuando `lpMsg->message != WM_HOTKEY` (comparación entera simple sin locks ni llamadas a funciones).
-*   **Tiempo de cambio de escritorio (Mod A)**: `< 15 ms` desde la recepción de `WM_HOTKEY` hasta la invocación de `SwitchDesktop`.
-*   **Consolidación y recálculo de layout (Mod B)**: Ventana de *debounce* por defecto de `40 ms`; tiempo de ejecución de `EnumWindows` + filtrado + `SetWindowPos(..., SWP_ASYNCWINDOWPOS)` `< 5 ms` para hasta 15 ventanas abiertas.
+*   **Ruta rápida de `DispatchMessageW` (Módulos A, B y C)**: `< 5 ns` por mensaje cuando `lpMsg->message != WM_HOTKEY` o cuando la bandera atómica de intercepción está inactiva (comparación entera simple sin locks ni llamadas a funciones).
+*   **Tiempo de cambio de escritorio (Módulo A)**: `< 15 ms` desde la recepción de `WM_HOTKEY` hasta la invocación de `SwitchDesktop`.
+*   **Consolidación y recálculo de layout (Módulo B)**: Ventana de *debounce* por defecto de `40 ms`; ejecución de `EnumWindows` + filtrado de 9 etapas + `SetWindowPos(..., SWP_ASYNCWINDOWPOS)` `< 5 ms` para hasta 15 ventanas abiertas.
+*   **Alternancia *Smart Toggle* de ventana existente (Módulo C)**: `< 10 ms` desde `WM_HOTKEY` hasta `SetForegroundWindow` o `ShowWindowAsync(SW_MINIMIZE)` sobre hasta 40 ventanas de nivel superior abiertas.
 
 --------------------------------------------------------------------------------
 
@@ -395,96 +551,97 @@ En ambos mods, `Wh_ModUninit()` debe garantizar que ninguna instrucción del mod
 
 ### Target Files to Create/Modify
 
-#### 1. [`../../mods/virtual-desktop-hotkeys.wh.cpp`](../../mods/virtual-desktop-hotkeys.wh.cpp) (Modify)
+#### 1. [`../../mods/virtual-desktop-hotkeys.wh.cpp`](../../mods/virtual-desktop-hotkeys.wh.cpp) (Completado `v1.0.0` — Sin cambios pendientes)
 
 *   **Type / Scope**: Mod de Windhawk en C++20 autocontenido (`@include explorer.exe`, `@architecture x86-64`, `@compilerOptions -lole32 -luser32 -ladvapi32`).
-*   **Proposed Changes**:
-    *   Actualizar el bloque `// ==WindhawkModSettings==` con `autoCreateDesktops`, `switchFollowsWindow` y `debugLogging`, almacenados en tiempo de ejecución como `std::atomic<bool>` (`memory_order_relaxed` en el *fast-path* de `DispatchMessageW` y actualizados desde `Wh_ModSettingsChanged`).
-    *   Implementar el lector de versión `(Build, UBR)` desde `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` y el selector de perfil COM (`V1_21H2_22H2Early`, `V2_22H2Late_23H2`, `V3_24H2`, `Unsupported`).
-    *   Definir las estructuras de interfaz COM internas (`IServiceProvider`, `IApplicationView`, `IApplicationViewCollection`, y las variantes vtable de `IVirtualDesktop` e `IVirtualDesktopManagerInternal`) encapsuladas con `Microsoft::WRL::ComPtr`.
-    *   Implementar `EnsureDesktopIndex(uint32_t targetIndex)`, `SwitchToDesktopIndex(uint32_t targetIndex)` y `MoveForegroundWindowToDesktopIndex(uint32_t targetIndex, bool follow)` con filtro de seguridad sobre `GetForegroundWindow()` para excluir ventanas del Shell (`Progman`, `WorkerW`, `Shell_TrayWnd`, `Shell_SecondaryTrayWnd`).
-    *   Instalar el hook en `user32.dll!DispatchMessageW` mediante `Wh_SetFunctionHook` con *fast-path* para `WM_HOTKEY` y filtro exacto `MOD_WIN` / `MOD_WIN | MOD_SHIFT` sobre `'1'..'9'`.
+*   **Rationale & Estado Actual**:
+    *   Implementado, verificado en Windows 11 26H2 (`26300.9974`) y publicado en `v1.0.0` con PR abierto en `ramensoftware/windhawk-mods`.
+    *   Contiene el hook a `user32.dll!DispatchMessageW` con banderas `std::atomic<bool>`, los wrappers RAII propios (`ComPtr<T>`, `ScopedComInit`), el lector de Registro `(Build, UBR)` con sondeo activo (`TryProbeCandidate`) sobre los perfiles `V1`, `V2` y `V3`, y la protección de clases del Shell (`IsShellProtectedWindow`). Se mantiene intacto para preservar su estabilidad e independencia.
 
 #### 2. [`../../mods/hypr-tiling-wm.wh.cpp`](../../mods/hypr-tiling-wm.wh.cpp) (Modify)
 
 *   **Type / Scope**: Mod de Windhawk en C++20 autocontenido (`@include explorer.exe`, `@architecture x86-64`, `@compilerOptions -lole32 -luser32 -ldwmapi -ladvapi32`).
-*   **Proposed Changes**:
-    *   Actualizar `@compilerOptions` para incluir `-ldwmapi -ladvapi32` (requeridos por `DwmGetWindowAttribute` y `OpenProcessToken`/`GetTokenInformation`) y el bloque `// ==WindhawkModSettings==` completo.
-    *   Implementar el hilo STA dedicado (`WorkerThreadProc`) con creación de clase y ventana `HWND_MESSAGE`, inicialización de `IVirtualDesktopManager` público (`CLSID_VirtualDesktopManager`), registro de `SetWinEventHook` usando únicamente `WINEVENT_OUTOFCONTEXT` (sin `WINEVENT_SKIPOWNPROCESS`, para no bloquear eventos de `CabinetWClass` en `explorer.exe`) sobre `EVENT_OBJECT_CREATE`, `DESTROY`, `SHOW`, `HIDE`, `CLOAKED`, `UNCLOAKED`, `EVENT_SYSTEM_MINIMIZESTART`, `MINIMIZEEND`, `FOREGROUND`, `MOVESIZESTART`, `MOVESIZEEND` y `RegisterHotKey` (`Win + Alt + Enter`, `Win + Alt + F`, `Win + Alt + H`, `Win + Alt + L`, `Win + Alt + T`).
-    *   Implementar el filtro de elegibilidad de 9 etapas (incluyendo descarte exclusivo de clases del Shell en Etapa 3 permitiendo `CabinetWClass`, `DWMWA_CLOAKED`, `IsWindowOnCurrentVirtualDesktop`, lista negra de `.exe` parseada en `std::unordered_set<std::wstring>` en minúsculas con resolución del PID hijo `Windows.UI.Core.CoreWindow` para `ApplicationFrameHost.exe:<ChildApp.exe>`, y descarte silencioso por UIPI ante `ERROR_ACCESS_DENIED` en `OpenProcess`/`OpenProcessToken` o `TokenIntegrityLevel >= SECURITY_MANDATORY_HIGH_RID`).
-    *   Implementar el gestor de estado multi-monitor (`std::unordered_map<HMONITOR, MonitorState>`), el algoritmo *Master-Stack* con compensación `DWMWA_EXTENDED_FRAME_BOUNDS`, *debounce* de `40 ms` vía `SetTimer`, bandera `g_isApplyingLayout` y aplicación mediante `SetWindowPos(..., SWP_ASYNCWINDOWPOS)`.
-    *   Implementar el protocolo de apagado determinista en `Wh_ModUninit()` con `WM_APP_SHUTDOWN` y `WaitForSingleObject`.
+*   **Proposed Changes & Rationale**:
+    *   **Metadatos y compilación**: Actualizar `@version` a `1.0.0`, `@github` al repositorio de la suite, `@compilerOptions` añadiendo `-ldwmapi -ladvapi32` (necesarios para `DwmGetWindowAttribute` y consultas de token UIPI) y los bloques completos `// ==WindhawkModReadme==` y `// ==WindhawkModSettings==`.
+    *   **Aislamiento reversible de `Alt + Tab`**: Añadir gestor de `VirtualDesktopAltTabFilter` en `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced` que guarde el estado previo en `Wh_ModInit`, aplique `1` cuando `isolateAltTabPerDesktop == true`, notifique con `SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, (LPARAM)L"TraySettings")` y restaure el valor original al desactivar la opción o en `Wh_ModUninit`.
+    *   **Hilo STA dedicado y registro en dos pasos para cierre**: Implementar `WorkerThreadProc` con `CoInitializeEx(..., COINIT_APARTMENTTHREADED)`, ventana `HWND_MESSAGE` (`g_msgHwnd`), instancia de `CLSID_VirtualDesktopManager`, `SetWinEventHook(WINEVENT_OUTOFCONTEXT)` (sin `WINEVENT_SKIPOWNPROCESS`) sobre eventos de creación, destrucción, visibilidad, *cloak*, minimizado, foco y `MOVESIZESTART/END`. Registrar en `g_msgHwnd` los atajos `Win + Alt + [Enter/M/N/J/K/F/H/L/T]` e implementar el registro en dos pasos de `closeWindowHotkey` (`Win + Shift + Q` por defecto): `RegisterHotKey` primero en `g_msgHwnd` y, si devuelve `ERROR_HOTKEY_ALREADY_REGISTERED`, activación del filtro atómico en `DispatchMessageW_Hook` que publica `WM_APP_CLOSE_ACTIVE` hacia `g_msgHwnd`, validando protección del Shell y UIPI antes de enviar `PostMessageW(fgHwnd, WM_CLOSE, 0, 0)`.
+    *   **Filtro de 9 etapas y motor geométrico *Master-Stack* / *Monocle***: Implementar el pipeline de elegibilidad (conservando `WS_CAPTION` para no dañar *Client-Side Decorations*, admitiendo `CabinetWClass`, resolviendo hijos `CoreWindow` en `ApplicationFrameHost.exe` y descartando procesos elevados UIPI). Gestionar `MonitorState` (`orderedWindows`, `masterRatio`, `monocleHwnd`) para soportar alternancia *Monocle* (`Win + Alt + M` con `HWND_TOP`), minimización (`Win + Alt + N`), rotación cíclica de foco (`Win + Alt + J/K`), compensación `DWMWA_EXTENDED_FRAME_BOUNDS` y aplicación con `SetWindowPos(..., SWP_ASYNCWINDOWPOS)`.
+    *   **Interacción con ratón (*Drag-to-Swap* y *Drag-to-Resize*)**: Capturar `DragSession` (`startFrame`, `startMon`, índice) en `EVENT_SYSTEM_MOVESIZESTART` y reconciliar en `EVENT_SYSTEM_MOVESIZEEND` diferenciando redimensionamiento del borde derecho de Master o borde izquierdo del Stack (actualizando `masterRatio` en `10..90`) frente a arrastre sobre otra ventana acoplada (`PtInRect` → intercambio en `orderedWindows`).
+    *   **Apagado determinista**: Sincronizar `Wh_ModUninit` mediante `WM_APP_SHUTDOWN` + `WaitForSingleObject(g_workerThread, 3000)` tras liberar timers, `UnhookWinEvent`, `UnregisterHotKey` y COM dentro del propio hilo STA.
 
-#### 3. [`../../README.md`](../../README.md) (Modify)
+#### 3. [`../../mods/hypr-app-launcher.wh.cpp`](../../mods/hypr-app-launcher.wh.cpp) (Create)
 
-*   **Type / Scope**: Documentación principal del repositorio.
-*   **Proposed Changes**:
-    *   Documentar la tabla de atajos de teclado de ambos mods, la matriz de compatibilidad por builds de Windows 11 (`21H2`, `22H2`, `23H2`, `24H2`), las opciones de configuración y la guía de diagnóstico con logs de Windhawk.
+*   **Type / Scope**: Nuevo mod de Windhawk en C++20 autocontenido (`@id hypr-app-launcher`, `@name Hyprland Smart App Launcher`, `@version 1.0.0`, `@include explorer.exe`, `@architecture x86-64`, `@compilerOptions -luser32 -lshell32 -ldwmapi -ladvapi32`).
+*   **Proposed Changes & Rationale**:
+    *   **Configuración y parser de atajos**: Definir `// ==WindhawkModReadme==` y `// ==WindhawkModSettings==` con `minimizeOnRefocus: true`, `debugLogging: false` y 4 slots (`app1..app4`), preconfigurando Slot 1 (`Win+Alt+A` → `Antigravity.exe`) y Slot 2 (`Win+Alt+G` → `https://gemini.google.com`, `matchTitle: "Gemini"`). Implementar el parser de cadenas de modificadores y teclas virtuales sin usar `WH_KEYBOARD_LL`.
+    *   **Hilo dedicado e intercepción híbrida**: Crear hilo trabajador con `HWND_MESSAGE` (`g_launcherMsgHwnd`) que intente `RegisterHotKey` por cada slot activo y habilite el filtro atómico en `DispatchMessageW_Hook` únicamente para los slots con `MOD_WIN` donde `RegisterHotKey` devuelva `ERROR_HOTKEY_ALREADY_REGISTERED`, llamando `AllowSetForegroundWindow(GetCurrentProcessId())` y enviando `PostMessageW(g_launcherMsgHwnd, WM_APP_TRIGGER_SLOT, slotIdx, 0)`.
+    *   **Resolución de rutas y algoritmo *Smart Toggle***: Expandir variables de entorno (`ExpandEnvironmentStringsW`) y resolver ejecutables por usuario (`%LOCALAPPDATA%\Programs\<App>\<App>.exe` y `%ProgramFiles%\<App>\<App>.exe`) cuando un binario `.exe` simple no esté en `SearchPathW`. Implementar búsqueda `EnumWindows` en orden Z (descartando `DWM_CLOAKED_APP | DWM_CLOAKED_INHERITED` y resolviendo hijos UWP) por `matchExe` y/o subcadena `matchTitle`, ejecutando las 3 transiciones: `ShellExecuteW` si no existe, `ShowWindowAsync(SW_RESTORE)` + `SetForegroundWindow` (respaldo `SwitchToThisWindow`) si está minimizada o en segundo plano, y `ShowWindowAsync(SW_MINIMIZE)` si ya tiene el foco y `minimizeOnRefocus == true`.
+    *   **Apagado determinista**: Desactivar intercepciones en `DispatchMessageW_Hook`, enviar `WM_APP_SHUTDOWN` a `g_launcherMsgHwnd` para desregistrar hotkeys y cerrar ventana, y esperar con `WaitForSingleObject(g_launcherThread, 3000)`.
+
+#### 4. [`../../README.md`](../../README.md) (Modify)
+
+*   **Type / Scope**: Documentación raíz del repositorio.
+*   **Proposed Changes & Rationale**:
+    *   Actualizar la tabla general de estado de 2 a 3 módulos, documentar todos los atajos de teclado y gestos de ratón (*Drag-to-Swap* / *Drag-to-Resize*) del Módulo B, documentar la configuración *Smart Toggle* de 4 slots del Módulo C y añadir instrucciones de instalación y verificación conjunta de la suite.
 
 ---
 
 ### Verification Plan & Hoja de Ruta por Fases e Hitos
 
-La implementación se ejecutará estrictamente en 5 fases secuenciales. No se avanzará al siguiente hito hasta verificar en Windhawk el criterio de salida del hito actual.
+La ejecución se divide en 6 fases secuenciales. No se avanza al siguiente hito sin verificar en Windhawk los criterios de salida del hito en curso.
 
-#### [x] Fase 1: Intercepción de Hotkeys y Diagnóstico en `virtual-desktop-hotkeys.wh.cpp`
+#### [x] Fase 1: Intercepción de Hotkeys y Diagnóstico en `virtual-desktop-hotkeys.wh.cpp` (Completada)
 
 *   **Hito 1.1 — Hook `DispatchMessageW` y Smoke Test de Intercepción** `[x]`:
-    *   *Alcance*: Implementar el hook en `DispatchMessageW`, lectura de ajustes y filtro de `WM_HOTKEY` para `Win + [1-9]` y `Win + Shift + [1-9]`, registrando en `Wh_Log` cada pulsación interceptada y consumiéndola (retornando `0`) sin llamar aún a COM.
-    *   *Qué probar en Windhawk*: Compilar y habilitar el mod con una sesión de Windows 11 ya iniciada (*hot-reload*). Presionar `Win + 1`, `Win + 2`, `Win + Shift + 2`, `Win + Ctrl + 1` y `Win + E`.
-    *   *Criterio de éxito y logs esperados*:
-        *   `Win + 1` y `Win + Shift + 2` **no** abren aplicaciones de la barra de tareas y emiten en el log: `[virtual-desktop-hotkeys] Intercepted WM_HOTKEY: vk='1' (desktop 1), moveWindow=0`.
-        *   `Win + Ctrl + 1` y `Win + E` siguen funcionando con su comportamiento nativo de Windows.
-        *   Contingencia: Si `Win + 1` no aparece en `DispatchMessageW`, activar el log diagnóstico de `GetMessageW`/`PeekMessageW` para confirmar si `lpMsg->hwnd == NULL` antes de pasar al Hito 1.2.
+    *   *Resultado verificado*: Intercepción en caliente de `Win + [1-9]` y `Win + Shift + [1-9]` activa sin reiniciar `explorer.exe`, preservando `Win + Ctrl + [1-9]`, `Win + Alt + [1-9]` y `Win + E`.
 
-#### [x] Fase 2: Motor COM `(Build, UBR)` en `virtual-desktop-hotkeys.wh.cpp`
+#### [x] Fase 2: Motor COM `(Build, UBR)` en `virtual-desktop-hotkeys.wh.cpp` (Completada `v1.0.0`)
 
 *   **Hito 2.1 — Detección `(Build, UBR)` y Cambio de Escritorio (`Win + [1-9]`)** `[x]`:
-    *   *Alcance*: Integrar el lector de Registro `(Build, UBR)`, la tabla de perfiles COM (`V1`, `V2`, `V3`), creación automática de escritorios faltantes (`autoCreateDesktops`) y `SwitchDesktop`.
-    *   *Qué probar en Windhawk*: Con 1 solo escritorio creado, presionar `Win + 3`, luego `Win + 1`, luego desactivar `autoCreateDesktops` y presionar `Win + 9`.
-    *   *Criterio de éxito y logs esperados*:
-        *   Log al iniciar: `[virtual-desktop-hotkeys] Detected Windows 11 Build <build>.<ubr> -> Selected COM Profile V2/V3 (current desktops: 1)`.
-        *   `Win + 3` crea hasta el escritorio 3 y cambia a él instantáneamente; con `autoCreateDesktops = false`, `Win + 9` registra `[virtual-desktop-hotkeys] Target desktop 9 exceeds count 3 (autoCreate=false), ignoring` sin crashear.
-*   **Hito 2.2 — Movimiento de Ventana Activa (`Win + Shift + [1-9]`)** `[x]`:
-    *   *Alcance*: Integrar `IApplicationViewCollection::GetViewForHwnd` + `MoveViewToDesktop` + protección de ventanas del Shell (`Shell_TrayWnd`, `Progman`, `WorkerW`).
-    *   *Qué probar en Windhawk*: Enfocar una ventana de Bloc de notas o Explorador de archivos y presionar `Win + Shift + 2` (con `switchFollowsWindow` en `true` y luego en `false`). Hacer clic en la barra de tareas o en el escritorio vacío y presionar `Win + Shift + 3`.
-    *   *Criterio de éxito*: La ventana normal se mueve al escritorio 2; cuando el foco está en el escritorio vacío o barra de tareas, el mod ignora el movimiento y registra `[virtual-desktop-hotkeys] Foreground HWND is shell window, skipping move`.
-    *   *Commit de cierre de Módulo A*: `feat(virtual-desktop-hotkeys): implement hot-reload WM_HOTKEY hook and UBR-aware COM desktop switcher`.
+    *   *Resultado verificado*: Sondeo dinámico `V1`/`V2`/`V3` operativo y validado en Windows 11 26H2 (`26300.9974`) con auto-creación de escritorios hasta `N`.
+*   **Hito 2.2 — Movimiento de Ventana Activa (`Win + Shift + [1-9]`) y Publicación** `[x]`:
+    *   *Resultado verificado*: Movimiento entre escritorios vía `GetViewForHwnd` + `MoveViewToDesktop`, protección de ventanas del Shell y lanzamiento `v1.0.0` con PR abierto en `ramensoftware/windhawk-mods`.
 
-#### Fase 3: Hilo STA Dedicado, Ciclo de Vida y Filtrado en `hypr-tiling-wm.wh.cpp`
+#### [ ] Fase 3: Hilo STA Dedicado, `Alt + Tab` Aislado y Filtrado en `hypr-tiling-wm.wh.cpp`
 
-*   **Hito 3.1 — Hilo STA, `HWND_MESSAGE`, Atajos y Descarga Determinista**:
-    *   *Alcance*: Implementar el hilo dedicado, la ventana `HWND_MESSAGE`, el registro de `RegisterHotKey` (`Win + Alt + Enter/F/H/L/T`), el hook `SetWinEventHook` con *debounce* de 40 ms y el apagado limpio en `Wh_ModUninit`.
-    *   *Qué probar en Windhawk*: Habilitar el mod, presionar `Win + Alt + T` y `Win + Alt + H`, abrir/cerrar ventanas y luego **recompilar/desactivar/reactivar** el mod 5 veces seguidas en Windhawk.
-    *   *Criterio de éxito y logs esperados*:
-        *   Log de inicio: `[hypr-tiling-wm] Worker STA thread started, HWND_MESSAGE created, hooks & hotkeys registered`.
-        *   Log de cierre al desactivar: `[hypr-tiling-wm] Worker thread exited cleanly (WaitForSingleObject=WAIT_OBJECT_0)`. Cero bloqueos o reinicios de `explorer.exe`.
-*   **Hito 3.2 — Filtro de Elegibilidad de 9 Etapas (Dry-Run sin mover ventanas)**:
-    *   *Alcance*: Implementar `EnumWindows` + las 9 etapas de filtrado (`DWMWA_CLOAKED`, `IsWindowOnCurrentVirtualDesktop`, UIPI, lista negra, modales) e imprimir en `Wh_Log` la lista de ventanas elegibles por monitor cada vez que venza el timer de 40 ms.
-    *   *Qué probar en Windhawk*: Abrir 3 ventanas normales, la Calculadora (`calc.exe`), el Administrador de tareas o una consola como Administrador, y un cuadro de diálogo "Guardar como". Cambiar de escritorio virtual con `Win + 2`.
-    *   *Criterio de éxito*: El log lista únicamente las 3 ventanas normales del escritorio actual y excluye explícitamente la Calculadora, la ventana elevada, el diálogo modal y las ventanas del escritorio 1 cuando se está en el escritorio 2.
+*   **Hito 3.1 — Hilo STA, `HWND_MESSAGE`, `Alt + Tab` Aislado, Atajos Base y Descarga Determinista**:
+    *   *Alcance*: Implementar el respaldo/aplicación/restauración de `VirtualDesktopAltTabFilter = 1`, el hilo STA dedicado con `HWND_MESSAGE`, el registro en dos pasos de `Win + Shift + Q` (`RegisterHotKey` + fallback `DispatchMessageW`), el registro de `Win + Alt + [Enter/M/N/J/K/F/H/L/T]`, `SetWinEventHook` con *debounce* de 40 ms y `Wh_ModUninit`.
+    *   *Qué probar en Windhawk*: Activar el mod con ventanas abiertas en Escritorios 1 y 2; verificar que `Alt + Tab` solo muestre las del escritorio activo; probar `Win + Shift + Q` sobre una ventana normal y sobre el escritorio vacío; desactivar/recompilar el mod 5 veces seguidas y comprobar que `VirtualDesktopAltTabFilter` restaure su estado previo.
+    *   *Criterio de éxito*: `[hypr-tiling-wm] Worker thread exited cleanly (WAIT_OBJECT_0)`, `WM_CLOSE` ignorado sobre el Shell y cero bloqueos de `explorer.exe`.
+*   **Hito 3.2 — Filtro de Elegibilidad de 9 Etapas (Dry-Run en Logs)**:
+    *   *Alcance*: Implementar `EnumWindows` y las 9 validaciones (`DWMWA_CLOAKED`, `IsWindowOnCurrentVirtualDesktop`, exclusión de clases del Shell permitiendo `CabinetWClass`, resolución de PID hijo en `ApplicationFrameHost.exe`, y filtro UIPI) registrando en `Wh_Log` las ventanas aceptadas y descartadas por monitor.
+    *   *Qué probar en Windhawk*: Abrir Explorador de Archivos, Antigravity, Chrome, Calculadora UWP (`calc.exe`), una terminal como Administrador y un diálogo modal "Guardar como".
+    *   *Criterio de éxito*: Solo entran como candidatas las ventanas estándar del escritorio actual (incluyendo `CabinetWClass` con sus barras de título intactas), quedando fuera la Calculadora, la consola elevada y el diálogo modal.
 
-#### Fase 4: Motor Geométrico *Master-Stack* y Compensación DWM en `hypr-tiling-wm.wh.cpp`
+#### [ ] Fase 4: Motor Geométrico *Master-Stack*, *Monocle* e Interacción con Ratón en `hypr-tiling-wm.wh.cpp`
 
-*   **Hito 4.1 — Layout *Master-Stack*, `DWMWA_EXTENDED_FRAME_BOUNDS` y Comandos Interactivos**:
-    *   *Alcance*: Activar el cálculo geométrico por monitor, compensación de bordes DWM, posicionamiento con `SetWindowPos(..., SWP_ASYNCWINDOWPOS)`, pausa durante `MOVESIZESTART/END` y los atajos `Win + Alt + Enter` (swap Master), `Win + Alt + F` (toggle float), `Win + Alt + H/L` (ajustar ratio) y `Win + Alt + T` (toggle global).
+*   **Hito 4.1 — Layout *Master-Stack*, Modo *Monocle*, Minimizar y Navegación de Foco**:
+    *   *Alcance*: Activar el cálculo geométrico multi-monitor con compensación `DWMWA_EXTENDED_FRAME_BOUNDS`, `SetWindowPos(..., SWP_ASYNCWINDOWPOS)`, alternancia *Monocle* (`Win + Alt + M`), minimización (`Win + Alt + N`), foco cíclico (`Win + Alt + J/K`), swap Master (`Win + Alt + Enter`), flotante (`Win + Alt + F`) y ajuste de proporción (`Win + Alt + H/L`).
+    *   *Qué probar en Windhawk*: Abrir 1 a 4 ventanas; medir alineación uniforme de `innerGap` y `outerGap`; alternar *Monocle* con `Win + Alt + M` y rotar foco con `Win + Alt + J/K`; minimizar con `Win + Alt + N` y comprobar redistribución inmediata.
+*   **Hito 4.2 — *Drag-to-Swap* y *Drag-to-Resize* en `EVENT_SYSTEM_MOVESIZEEND`**:
+    *   *Alcance*: Integrar `DragSession` para intercambiar ventanas arrastradas sobre otra acoplada y recalcular `masterRatio` al arrastrar el borde derecho de Master o el borde izquierdo del Stack.
+    *   *Qué probar en Windhawk*: Arrastrar una ventana del Stack sobre la Master y soltar; arrastrar el borde derecho de Master al 65%; arrastrar después el borde izquierdo de una ventana del Stack de vuelta al 50%.
+    *   *Criterio de éxito*: El orden en `orderedWindows` se intercambia en el primer gesto y `masterRatio` se actualiza en ambos bordes sin confundir el borde izquierdo del Stack con un intercambio.
+
+#### [ ] Fase 5: Implementación de `hypr-app-launcher.wh.cpp` (*Smart Toggle*)
+
+*   **Hito 5.1 — Hilo `HWND_MESSAGE`, Registro Híbrido de Atajos y Resolución de Rutas**:
+    *   *Alcance*: Crear `mods/hypr-app-launcher.wh.cpp` con parser de atajos, registro `RegisterHotKey` + fallback `DispatchMessageW` y resolución de ejecutables con `ExpandEnvironmentStringsW` + `%LOCALAPPDATA%\Programs\<App>\<App>.exe`.
+    *   *Qué probar en Windhawk*: Probar un atajo libre (`Win + Alt + A`) y un atajo reservado por Explorer (`Win + Q` temporal en Slot 3), más 5 ciclos de recarga en caliente.
+*   **Hito 5.2 — Algoritmo *Smart Toggle* con Antigravity y Gemini**:
+    *   *Alcance*: Implementar coincidencia por `matchExe` y `matchTitle` y las 3 transiciones (lanzar, restaurar/enfocar, minimizar al re-enfocar).
     *   *Qué probar en Windhawk*:
-        1. Abrir 1, 2, 3 y 4 ventanas en un monitor: verificar que los márgenes visibles entre ventanas (`innerGap`) y hacia los bordes/barra de tareas (`outerGap`) sean visualmente uniformes al píxel.
-        2. Presionar `Win + Alt + Enter` sobre una ventana del Stack y verificar que intercambie lugar con la ventana Master.
-        3. Presionar `Win + Alt + H` y `Win + Alt + L` y verificar el redimensionamiento dinámico de la división Master/Stack.
-        4. Presionar `Win + Alt + F` sobre una ventana y verificar que salga del tiling y las demás ocupen su espacio.
-    *   *Commit de cierre de Módulo B*: `feat(hypr-tiling-wm): implement STA worker thread, 9-stage window filter, and DWM-compensated Master-Stack layout`.
+        1. Con Antigravity cerrado, presionar `Win + Alt + A` (abre `%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe`); presionar de nuevo con foco activo (minimiza sin cerrar); presionar por tercera vez (restaura y enfoca).
+        2. Presionar `Win + Alt + G` sin ventana de Gemini abierta (abre `https://gemini.google.com` en el navegador predeterminado); cambiar a otra ventana y presionar `Win + Alt + G` (enfoca la ventana con `"Gemini"` en el título); presionar de nuevo (la minimiza).
 
-#### Fase 5: Pruebas de Integración Conjunta, Documentación y Preparación para Publicación
+#### [ ] Fase 6: Pruebas Integradas de los 3 Mods, Documentación y Publicación
 
-*   **Hito 5.1 — Prueba de Estrés con Ambos Mods Activos**:
-    *   *Qué probar*: Con ambos mods activos simultáneamente en Windhawk, abrir 4 ventanas en el Escritorio 1, enviar una ventana al Escritorio 2 con `Win + Shift + 2` (con `switchFollowsWindow = true` y `false`), saltar entre escritorios con `Win + 1` y `Win + 2`, y verificar que `hypr-tiling-wm` reacomode automáticamente tanto el escritorio origen como el escritorio destino al detectar el cambio de foco/visibilidad.
-*   **Hito 5.2 — Checklist de Publicación en GitHub y `ramensoftware/windhawk-mods`**:
-    *   [ ] Metadatos `// ==WindhawkMod==` con `@id`, `@name`, `@description`, `@version 1.0.0`, `@author angelgcastillocode`, `@github https://github.com/angelgcastillocode/windhawk-hyprland-suite`, `@include explorer.exe`, `@architecture x86-64` y `@compilerOptions` exactos.
-    *   [ ] Bloques `// ==WindhawkModReadme==` en inglés claro con capturas/diagramas del funcionamiento, tabla de atajos y builds de Windows 11 soportados.
-    *   [ ] Bloques `// ==WindhawkModSettings==` validados por el parser YAML de Windhawk sin warnings.
-    *   [ ] `debugLogging` desactivado (`false`) por defecto para no inundar los logs en producción.
-    *   [ ] `README.md` actualizado y sincronizado con `origin/main` en `https://github.com/angelgcastillocode/windhawk-hyprland-suite`.
+*   **Hito 6.1 — Prueba de Estrés Conjunta de la Suite Completa (`explorer.exe`)**:
+    *   *Qué probar*: Con los **3 mods activos simultáneamente**, abrir 3 ventanas acomodadas en el Escritorio 1, invocar Antigravity con `Win + Alt + A` (verificar que `hypr-tiling-wm` la acomode automáticamente y al minimizarla de nuevo con `Win + Alt + A` redistribuya las demás), enviar una ventana al Escritorio 2 con `Win + Shift + 2`, saltar entre escritorios con `Win + 1` / `Win + 2`, verificar `Alt + Tab` aislado en cada escritorio y cerrar ventanas con `Win + Shift + Q`.
+*   **Hito 6.2 — Actualización de `README.md` y Checklist para `ramensoftware/windhawk-mods`**:
+    *   [ ] Metadatos `// ==WindhawkMod==`, `// ==WindhawkModReadme==` en inglés y `// ==WindhawkModSettings==` validados sin advertencias en los 3 archivos `.wh.cpp`.
+    *   [ ] `debugLogging: false` por defecto en los 3 módulos.
+    *   [ ] `README.md` sincronizado con los 3 módulos y su tabla completa de controles.
 
 --------------------------------------------------------------------------------
 
