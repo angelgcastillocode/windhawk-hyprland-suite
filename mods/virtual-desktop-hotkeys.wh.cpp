@@ -4,7 +4,7 @@
 // @description     Switch and move windows between Windows 11 virtual desktops using Win+[1-9] and Win+Shift+[1-9].
 // @version         1.0.0
 // @author          angelgcastillocode
-// @github          https://github.com/angelgcastillocode/windhawk-hyprland-suite
+// @github          https://github.com/angelgcastillocode
 // @include         explorer.exe
 // @architecture    x86-64
 // @compilerOptions -lole32 -luser32 -ladvapi32
