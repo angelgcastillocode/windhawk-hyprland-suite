@@ -427,9 +427,9 @@ En ambos mods, `Wh_ModUninit()` debe garantizar que ninguna instrucción del mod
 
 La implementación se ejecutará estrictamente en 5 fases secuenciales. No se avanzará al siguiente hito hasta verificar en Windhawk el criterio de salida del hito actual.
 
-#### Fase 1: Intercepción de Hotkeys y Diagnóstico en `virtual-desktop-hotkeys.wh.cpp`
+#### [x] Fase 1: Intercepción de Hotkeys y Diagnóstico en `virtual-desktop-hotkeys.wh.cpp`
 
-*   **Hito 1.1 — Hook `DispatchMessageW` y Smoke Test de Intercepción**:
+*   **Hito 1.1 — Hook `DispatchMessageW` y Smoke Test de Intercepción** `[x]`:
     *   *Alcance*: Implementar el hook en `DispatchMessageW`, lectura de ajustes y filtro de `WM_HOTKEY` para `Win + [1-9]` y `Win + Shift + [1-9]`, registrando en `Wh_Log` cada pulsación interceptada y consumiéndola (retornando `0`) sin llamar aún a COM.
     *   *Qué probar en Windhawk*: Compilar y habilitar el mod con una sesión de Windows 11 ya iniciada (*hot-reload*). Presionar `Win + 1`, `Win + 2`, `Win + Shift + 2`, `Win + Ctrl + 1` y `Win + E`.
     *   *Criterio de éxito y logs esperados*:
@@ -437,15 +437,15 @@ La implementación se ejecutará estrictamente en 5 fases secuenciales. No se av
         *   `Win + Ctrl + 1` y `Win + E` siguen funcionando con su comportamiento nativo de Windows.
         *   Contingencia: Si `Win + 1` no aparece en `DispatchMessageW`, activar el log diagnóstico de `GetMessageW`/`PeekMessageW` para confirmar si `lpMsg->hwnd == NULL` antes de pasar al Hito 1.2.
 
-#### Fase 2: Motor COM `(Build, UBR)` en `virtual-desktop-hotkeys.wh.cpp`
+#### [x] Fase 2: Motor COM `(Build, UBR)` en `virtual-desktop-hotkeys.wh.cpp`
 
-*   **Hito 2.1 — Detección `(Build, UBR)` y Cambio de Escritorio (`Win + [1-9]`)**:
+*   **Hito 2.1 — Detección `(Build, UBR)` y Cambio de Escritorio (`Win + [1-9]`)** `[x]`:
     *   *Alcance*: Integrar el lector de Registro `(Build, UBR)`, la tabla de perfiles COM (`V1`, `V2`, `V3`), creación automática de escritorios faltantes (`autoCreateDesktops`) y `SwitchDesktop`.
     *   *Qué probar en Windhawk*: Con 1 solo escritorio creado, presionar `Win + 3`, luego `Win + 1`, luego desactivar `autoCreateDesktops` y presionar `Win + 9`.
     *   *Criterio de éxito y logs esperados*:
         *   Log al iniciar: `[virtual-desktop-hotkeys] Detected Windows 11 Build <build>.<ubr> -> Selected COM Profile V2/V3 (current desktops: 1)`.
         *   `Win + 3` crea hasta el escritorio 3 y cambia a él instantáneamente; con `autoCreateDesktops = false`, `Win + 9` registra `[virtual-desktop-hotkeys] Target desktop 9 exceeds count 3 (autoCreate=false), ignoring` sin crashear.
-*   **Hito 2.2 — Movimiento de Ventana Activa (`Win + Shift + [1-9]`)**:
+*   **Hito 2.2 — Movimiento de Ventana Activa (`Win + Shift + [1-9]`)** `[x]`:
     *   *Alcance*: Integrar `IApplicationViewCollection::GetViewForHwnd` + `MoveViewToDesktop` + protección de ventanas del Shell (`Shell_TrayWnd`, `Progman`, `WorkerW`).
     *   *Qué probar en Windhawk*: Enfocar una ventana de Bloc de notas o Explorador de archivos y presionar `Win + Shift + 2` (con `switchFollowsWindow` en `true` y luego en `false`). Hacer clic en la barra de tareas o en el escritorio vacío y presionar `Win + Shift + 3`.
     *   *Criterio de éxito*: La ventana normal se mueve al escritorio 2; cuando el foco está en el escritorio vacío o barra de tareas, el mod ignora el movimiento y registra `[virtual-desktop-hotkeys] Foreground HWND is shell window, skipping move`.
