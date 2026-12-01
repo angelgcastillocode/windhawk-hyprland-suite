@@ -4,7 +4,7 @@
 // @description     Dynamic Master-Stack and Monocle window tiling with configurable gaps, window controls, mouse drag-to-swap/resize, and per-desktop Alt+Tab isolation for Windows 11.
 // @version         1.0.0
 // @author          angelgcastillocode
-// @github          https://github.com/angelgcastillocode/windhawk-hyprland-suite
+// @github          https://github.com/angelgcastillocode
 // @include         explorer.exe
 // @architecture    x86-64
 // @compilerOptions -lole32 -luser32 -ldwmapi -ladvapi32

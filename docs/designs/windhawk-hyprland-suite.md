@@ -10,9 +10,9 @@
 
 `windhawk-hyprland-suite` es una suite de tres mods independientes en C++20 compilados con Clang mediante Windhawk e inyectados en `explorer.exe` sobre Windows 11 (`x86-64`). Su propósito es llevar a Windows 11 tres funciones centrales del entorno Hyprland sin procesos residentes externos ni hooks globales de teclado (`WH_KEYBOARD_LL`):
 
-1.  **Módulo A (`mods/virtual-desktop-hotkeys.wh.cpp` — Completado `v1.0.0` ✅)**: Intercepta en caliente `Win + [1-9]` y `Win + Shift + [1-9]` dentro de `explorer.exe` mediante un hook en `DispatchMessageW` y un motor COM sensible a `(Build, UBR)` probado en Windows 11 26H2 (`26300.9974`), con PR abierto en `ramensoftware/windhawk-mods`.
-2.  **Módulo B (`mods/hypr-tiling-wm.wh.cpp` — Pendiente de implementación)**: Organiza las ventanas elegibles de cada monitor en el escritorio virtual activo bajo un diseño *Master-Stack* en un hilo STA dedicado con ventana `HWND_MESSAGE`, aislando opcionalmente `Alt + Tab` por escritorio virtual e incorporando controles de ventana por teclado (`Win + Shift + Q`, modo *Monocle*, minimizar, navegación de foco, flotante, ajuste de proporción) e interacción asistida con ratón (*Drag-to-Swap* y *Drag-to-Resize*).
-3.  **Módulo C (`mods/hypr-app-launcher.wh.cpp` — Pendiente de implementación)**: Ejecuta un lanzador de aplicaciones con comportamiento *Smart Toggle* (cerrada → abrir; en segundo plano o minimizada → restaurar y enfocar; enfocada → minimizar sin cerrar) preconfigurado para herramientas de uso diario (`Antigravity.exe`, `Gemini`) y slots personalizables.
+1.  **Módulo A (`mods/virtual-desktop-hotkeys.wh.cpp` — Completado `v1.0.1` ✅)**: Intercepta en caliente `Win + [1-9]` y `Win + Shift + [1-9]` dentro de `explorer.exe` mediante un hook en `DispatchMessageW` y un motor COM sensible a `(Build, UBR)` (`NoMonitor24H2` con `SwitchDesktopAndMoveForegroundView` en slot 10 / `CreateVirtualDesktop` en slot 11 + sondeo perezoso y autorrecuperación) probado en Windows 11 26H2 (`26300.9974`), con PR abierto en `ramensoftware/windhawk-mods`.
+2.  **Módulo B (`mods/hypr-tiling-wm.wh.cpp` — Completado `v1.0.0` ✅)**: Organiza las ventanas elegibles de cada monitor en el escritorio virtual activo bajo un diseño *Master-Stack* en un hilo STA dedicado con ventana `HWND_MESSAGE`, aislando opcionalmente `Alt + Tab` por escritorio virtual e incorporando controles de ventana por teclado (`Win + Shift + Q`, modo *Monocle*, minimizar, navegación de foco, flotante, ajuste de proporción) e interacción asistida con ratón (*Drag-to-Swap* y *Drag-to-Resize*).
+3.  **Módulo C (`mods/hypr-app-launcher.wh.cpp` — Completado `v1.0.0` ✅)**: Ejecuta un lanzador de aplicaciones con comportamiento *Smart Toggle* (cerrada → abrir; en segundo plano o minimizada → restaurar y enfocar; enfocada → minimizar sin cerrar) preconfigurado para herramientas de uso diario (`Antigravity.exe`, `Gemini`) y slots personalizables.
 
 Los tres mods viven en archivos `.wh.cpp` autocontenidos y separados para aislar fallos y permitir al usuario instalar o activar únicamente los módulos que requiera.
 
@@ -558,7 +558,7 @@ Para un slot disparado `(target, args, matchExe, matchTitle)`:
     *   Implementado, verificado en Windows 11 26H2 (`26300.9974`) y publicado en `v1.0.0` con PR abierto en `ramensoftware/windhawk-mods`.
     *   Contiene el hook a `user32.dll!DispatchMessageW` con banderas `std::atomic<bool>`, los wrappers RAII propios (`ComPtr<T>`, `ScopedComInit`), el lector de Registro `(Build, UBR)` con sondeo activo (`TryProbeCandidate`) sobre los perfiles `V1`, `V2` y `V3`, y la protección de clases del Shell (`IsShellProtectedWindow`). Se mantiene intacto para preservar su estabilidad e independencia.
 
-#### 2. [`../../mods/hypr-tiling-wm.wh.cpp`](../../mods/hypr-tiling-wm.wh.cpp) (Modify)
+#### 2. [`../../mods/hypr-tiling-wm.wh.cpp`](../../mods/hypr-tiling-wm.wh.cpp) (Completado `v1.0.0`)
 
 *   **Type / Scope**: Mod de Windhawk en C++20 autocontenido (`@include explorer.exe`, `@architecture x86-64`, `@compilerOptions -lole32 -luser32 -ldwmapi -ladvapi32`).
 *   **Proposed Changes & Rationale**:
@@ -602,33 +602,33 @@ La ejecución se divide en 6 fases secuenciales. No se avanza al siguiente hito 
 *   **Hito 2.2 — Movimiento de Ventana Activa (`Win + Shift + [1-9]`) y Publicación** `[x]`:
     *   *Resultado verificado*: Movimiento entre escritorios vía `GetViewForHwnd` + `MoveViewToDesktop`, protección de ventanas del Shell y lanzamiento `v1.0.0` con PR abierto en `ramensoftware/windhawk-mods`.
 
-#### [ ] Fase 3: Hilo STA Dedicado, `Alt + Tab` Aislado y Filtrado en `hypr-tiling-wm.wh.cpp`
+#### [x] Fase 3: Hilo STA Dedicado, `Alt + Tab` Aislado y Filtrado en `hypr-tiling-wm.wh.cpp` (Completada)
 
-*   **Hito 3.1 — Hilo STA, `HWND_MESSAGE`, `Alt + Tab` Aislado, Atajos Base y Descarga Determinista**:
+*   **Hito 3.1 — Hilo STA, `HWND_MESSAGE`, `Alt + Tab` Aislado, Atajos Base y Descarga Determinista** `[x]`:
     *   *Alcance*: Implementar el respaldo/aplicación/restauración de `VirtualDesktopAltTabFilter = 1`, el hilo STA dedicado con `HWND_MESSAGE`, el registro en dos pasos de `Win + Shift + Q` (`RegisterHotKey` + fallback `DispatchMessageW`), el registro de `Win + Alt + [Enter/M/N/J/K/F/H/L/T]`, `SetWinEventHook` con *debounce* de 40 ms y `Wh_ModUninit`.
     *   *Qué probar en Windhawk*: Activar el mod con ventanas abiertas en Escritorios 1 y 2; verificar que `Alt + Tab` solo muestre las del escritorio activo; probar `Win + Shift + Q` sobre una ventana normal y sobre el escritorio vacío; desactivar/recompilar el mod 5 veces seguidas y comprobar que `VirtualDesktopAltTabFilter` restaure su estado previo.
     *   *Criterio de éxito*: `[hypr-tiling-wm] Worker thread exited cleanly (WAIT_OBJECT_0)`, `WM_CLOSE` ignorado sobre el Shell y cero bloqueos de `explorer.exe`.
-*   **Hito 3.2 — Filtro de Elegibilidad de 9 Etapas (Dry-Run en Logs)**:
+*   **Hito 3.2 — Filtro de Elegibilidad de 9 Etapas (Dry-Run en Logs)** `[x]`:
     *   *Alcance*: Implementar `EnumWindows` y las 9 validaciones (`DWMWA_CLOAKED`, `IsWindowOnCurrentVirtualDesktop`, exclusión de clases del Shell permitiendo `CabinetWClass`, resolución de PID hijo en `ApplicationFrameHost.exe`, y filtro UIPI) registrando en `Wh_Log` las ventanas aceptadas y descartadas por monitor.
     *   *Qué probar en Windhawk*: Abrir Explorador de Archivos, Antigravity, Chrome, Calculadora UWP (`calc.exe`), una terminal como Administrador y un diálogo modal "Guardar como".
     *   *Criterio de éxito*: Solo entran como candidatas las ventanas estándar del escritorio actual (incluyendo `CabinetWClass` con sus barras de título intactas), quedando fuera la Calculadora, la consola elevada y el diálogo modal.
 
-#### [ ] Fase 4: Motor Geométrico *Master-Stack*, *Monocle* e Interacción con Ratón en `hypr-tiling-wm.wh.cpp`
+#### [x] Fase 4: Motor Geométrico *Master-Stack*, *Monocle* e Interacción con Ratón en `hypr-tiling-wm.wh.cpp` (Completada `v1.0.0`)
 
-*   **Hito 4.1 — Layout *Master-Stack*, Modo *Monocle*, Minimizar y Navegación de Foco**:
+*   **Hito 4.1 — Layout *Master-Stack*, Modo *Monocle*, Minimizar y Navegación de Foco** `[x]`:
     *   *Alcance*: Activar el cálculo geométrico multi-monitor con compensación `DWMWA_EXTENDED_FRAME_BOUNDS`, `SetWindowPos(..., SWP_ASYNCWINDOWPOS)`, alternancia *Monocle* (`Win + Alt + M`), minimización (`Win + Alt + N`), foco cíclico (`Win + Alt + J/K`), swap Master (`Win + Alt + Enter`), flotante (`Win + Alt + F`) y ajuste de proporción (`Win + Alt + H/L`).
     *   *Qué probar en Windhawk*: Abrir 1 a 4 ventanas; medir alineación uniforme de `innerGap` y `outerGap`; alternar *Monocle* con `Win + Alt + M` y rotar foco con `Win + Alt + J/K`; minimizar con `Win + Alt + N` y comprobar redistribución inmediata.
-*   **Hito 4.2 — *Drag-to-Swap* y *Drag-to-Resize* en `EVENT_SYSTEM_MOVESIZEEND`**:
+*   **Hito 4.2 — *Drag-to-Swap* y *Drag-to-Resize* en `EVENT_SYSTEM_MOVESIZEEND`** `[x]`:
     *   *Alcance*: Integrar `DragSession` para intercambiar ventanas arrastradas sobre otra acoplada y recalcular `masterRatio` al arrastrar el borde derecho de Master o el borde izquierdo del Stack.
     *   *Qué probar en Windhawk*: Arrastrar una ventana del Stack sobre la Master y soltar; arrastrar el borde derecho de Master al 65%; arrastrar después el borde izquierdo de una ventana del Stack de vuelta al 50%.
     *   *Criterio de éxito*: El orden en `orderedWindows` se intercambia en el primer gesto y `masterRatio` se actualiza en ambos bordes sin confundir el borde izquierdo del Stack con un intercambio.
 
-#### [ ] Fase 5: Implementación de `hypr-app-launcher.wh.cpp` (*Smart Toggle*)
+#### [x] Fase 5: Implementación de `hypr-app-launcher.wh.cpp` (*Smart Toggle*) (Completada `v1.0.0`)
 
-*   **Hito 5.1 — Hilo `HWND_MESSAGE`, Registro Híbrido de Atajos y Resolución de Rutas**:
+*   **Hito 5.1 — Hilo `HWND_MESSAGE`, Registro Híbrido de Atajos y Resolución de Rutas** `[x]`:
     *   *Alcance*: Crear `mods/hypr-app-launcher.wh.cpp` con parser de atajos, registro `RegisterHotKey` + fallback `DispatchMessageW` y resolución de ejecutables con `ExpandEnvironmentStringsW` + `%LOCALAPPDATA%\Programs\<App>\<App>.exe`.
     *   *Qué probar en Windhawk*: Probar un atajo libre (`Win + Alt + A`) y un atajo reservado por Explorer (`Win + Q` temporal en Slot 3), más 5 ciclos de recarga en caliente.
-*   **Hito 5.2 — Algoritmo *Smart Toggle* con Antigravity y Gemini**:
+*   **Hito 5.2 — Algoritmo *Smart Toggle* con Antigravity y Gemini** `[x]`:
     *   *Alcance*: Implementar coincidencia por `matchExe` y `matchTitle` y las 3 transiciones (lanzar, restaurar/enfocar, minimizar al re-enfocar).
     *   *Qué probar en Windhawk*:
         1. Con Antigravity cerrado, presionar `Win + Alt + A` (abre `%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe`); presionar de nuevo con foco activo (minimiza sin cerrar); presionar por tercera vez (restaura y enfoca).
